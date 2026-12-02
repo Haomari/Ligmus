@@ -8,11 +8,13 @@ import {
   StyleSheet,
   Text,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { ActivityFeedItem, ActivityItemKind } from '@/types/librus';
+import { WIDE_LAYOUT_BREAKPOINT } from '@/constants/layout';
 
 type FilterKey = 'all' | 'grade' | 'message' | 'announcement' | 'attendance' | 'schedule';
 
@@ -148,6 +150,8 @@ export const ActivityFeedModal: React.FC<ActivityFeedModalProps> = ({
   onSelectItem,
 }) => {
   const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
+  const isWideScreen = windowWidth >= WIDE_LAYOUT_BREAKPOINT;
   const [filter, setFilter] = useState<FilterKey>('all');
 
   const [sheetTranslateY] = useState(() => new Animated.Value(Dimensions.get('window').height));
@@ -240,6 +244,7 @@ export const ActivityFeedModal: React.FC<ActivityFeedModalProps> = ({
         <Animated.View
           style={[
             styles.sheet,
+            isWideScreen && styles.sheetWide,
             {
               marginTop: Math.max(insets.top + 8, 28),
               paddingBottom: Math.max(insets.bottom + 16, 24),
@@ -377,6 +382,13 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderColor: '#334155',
     overflow: 'hidden',
+  },
+  sheetWide: {
+    maxWidth: 560,
+    width: '100%',
+    alignSelf: 'center',
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
   },
   dragHandleArea: {
     alignItems: 'center',

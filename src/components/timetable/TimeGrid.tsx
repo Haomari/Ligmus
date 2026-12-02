@@ -18,6 +18,8 @@ import { formatMinutesToHM, parseHM } from '@/utils/dates';
 import { LessonCard } from './LessonCard';
 
 export const PX_PER_MIN = 1.7;
+export const MIN_LESSON_CARD_HEIGHT = 66;
+const MIN_VISUAL_DURATION_MIN = Math.ceil((MIN_LESSON_CARD_HEIGHT + 2) / PX_PER_MIN);
 const HOUR_COLUMN_WIDTH = 52;
 const DEFAULT_START_MIN = 8 * 60; // 08:00
 const DEFAULT_END_MIN = 15 * 60;  // 15:00
@@ -129,15 +131,20 @@ export const TimeGrid: React.FC<TimeGridProps> = ({
       const startMin = parseHM(
         lesson.startTime || lesson.timeSpan.split('-')[0] || '08:00'
       );
-      const endMin = parseHM(
+      const rawEndMin = parseHM(
         lesson.endTime || lesson.timeSpan.split('-')[1] || '08:45'
       );
+      const endMin = Math.max(rawEndMin, startMin + 15);
+      // Use visualEndMin for collision layout so short cards (<40 min) rendered at
+      // MIN_LESSON_CARD_HEIGHT never overlap a back-to-back card immediately below
+      const visualEndMin = Math.max(endMin, startMin + MIN_VISUAL_DURATION_MIN);
       const isGhostedCancelled =
         !lesson.isStandaloneEvent && Boolean(lesson.isCancelled || lesson.isFreeDay);
       return {
         idx,
         startMin,
-        endMin: Math.max(endMin, startMin + 30),
+        endMin,
+        visualEndMin,
         isGhostedCancelled,
         columnIndex: 0,
         columnCount: 1,
@@ -150,8 +157,8 @@ export const TimeGrid: React.FC<TimeGridProps> = ({
       const overlapping = items.filter(
         (other) =>
           other.isGhostedCancelled === items[i].isGhostedCancelled &&
-          other.startMin < items[i].endMin &&
-          other.endMin > items[i].startMin
+          other.startMin < items[i].visualEndMin &&
+          other.visualEndMin > items[i].startMin
       );
       if (overlapping.length > 1) {
         overlapping.forEach((entry, colIdx) => {
@@ -164,7 +171,20 @@ export const TimeGrid: React.FC<TimeGridProps> = ({
     return items;
   }, [day.lessons]);
 
-  const totalGridHeight = (gridEndMin - gridStartMin) * PX_PER_MIN;
+  const maxCardBottom = useMemo(() => {
+    let maxBottom = (gridEndMin - gridStartMin) * PX_PER_MIN;
+    for (const item of layoutColumns) {
+      const top = Math.max(0, (item.startMin - gridStartMin) * PX_PER_MIN);
+      const rawHeight = (item.endMin - item.startMin) * PX_PER_MIN;
+      const renderedHeight = Math.max(rawHeight - 2, MIN_LESSON_CARD_HEIGHT);
+      if (top + renderedHeight > maxBottom) {
+        maxBottom = top + renderedHeight;
+      }
+    }
+    return maxBottom;
+  }, [layoutColumns, gridEndMin, gridStartMin]);
+
+  const totalGridHeight = maxCardBottom;
   const showNowLine =
     isToday && nowMinutes >= gridStartMin - 15 && nowMinutes <= gridEndMin + 15;
   const nowTop = Math.max(0, (nowMinutes - gridStartMin) * PX_PER_MIN);
@@ -270,7 +290,7 @@ export const TimeGrid: React.FC<TimeGridProps> = ({
             const endMin =
               colInfo?.endMin ??
               parseHM(lesson.endTime || lesson.timeSpan.split('-')[1] || '08:45');
-            const duration = Math.max(endMin - startMin, 30);
+            const duration = Math.max(endMin - startMin, 15);
             const top = Math.max(0, (startMin - gridStartMin) * PX_PER_MIN);
             const height = duration * PX_PER_MIN;
 

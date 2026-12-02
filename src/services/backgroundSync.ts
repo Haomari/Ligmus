@@ -2,7 +2,7 @@ import { AppState, Platform } from 'react-native';
 import Constants, { AppOwnership, ExecutionEnvironment } from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
 import type * as NotificationsType from 'expo-notifications';
-import type * as BackgroundFetchType from 'expo-background-fetch';
+import type * as BackgroundTaskType from 'expo-background-task';
 import type * as TaskManagerType from 'expo-task-manager';
 import {
   AttendanceMark,
@@ -27,44 +27,145 @@ import {
 import { reconcileActivityFeed } from './activityFeed';
 import { filterVisibleTerminarzEvents } from '@/utils/terminarzMatcher';
 import { librusClient } from './librusClient';
+import { logError, logInfo, logWarn } from './logger';
 
-export const BACKGROUND_SYNC_TASK = 'LIGMUS_BACKGROUND_SYNC_TASK';
+export const BACKGROUND_SYNC_TASK = 'LIGMUS_BACKGROUND_SYNC_TASK_V2';
+const LEGACY_BACKGROUND_SYNC_TASK = 'LIGMUS_BACKGROUND_SYNC_TASK';
 const SETTINGS_KEY = 'ligmus_sync_settings';
-const LAST_REGISTERED_INTERVAL_KEY = 'ligmus_sync_registered_interval';
+const LAST_REGISTERED_INTERVAL_KEY = 'ligmus_sync_registered_interval_v2';
 const GRADES_CACHE_KEY = 'ligmus_grades_cache';
 
+export const MIN_SYNC_INTERVAL_MINUTES = 15;
+export const MAX_SYNC_INTERVAL_MINUTES = 1440;
+
 /**
- * Flag determining if the runtime is standard Expo Go (which lacks custom native modules like ExpoTopicSubscriptionModule).
+ * Flag determining if the runtime is standard Expo Go (which lacks background task execution).
  */
 export const isExpoGo: boolean =
   Constants.appOwnership === AppOwnership.Expo ||
   Constants.executionEnvironment === ExecutionEnvironment.StoreClient ||
   Boolean(Constants.expoVersion);
 
+export interface SyncCategoryPrefs {
+  messages: boolean;
+  grades: boolean;
+  timetable: boolean;
+  attendance: boolean;
+}
+
 export interface SyncSettings {
   enabled: boolean;
-  intervalMinutes: number; // 15, 30, 60, 120
-  smartHoursEnabled: boolean; // 7:30 - 18:00 Mon-Fri
+  intervalMinutes: number; // Custom integer >= 15 (OS WorkManager / BGTaskScheduler minimum)
+  quietHoursEnabled: boolean;
+  quietStartHour: number; // 0..23
+  quietStartMinute: number; // 0..59
+  quietEndHour: number; // 0..23
+  quietEndMinute: number; // 0..59
+  pauseWeekends: boolean;
+  categories: SyncCategoryPrefs;
 }
 
 export const DEFAULT_SYNC_SETTINGS: SyncSettings = {
   enabled: true,
   intervalMinutes: 30,
-  smartHoursEnabled: true,
+  quietHoursEnabled: true,
+  quietStartHour: 22,
+  quietStartMinute: 0,
+  quietEndHour: 7,
+  quietEndMinute: 0,
+  pauseWeekends: false,
+  categories: {
+    messages: true,
+    grades: true,
+    timetable: true,
+    attendance: true,
+  },
 };
 
+export type NotificationPermissionStatus =
+  | 'granted'
+  | 'denied'
+  | 'undetermined'
+  | 'unavailable';
+
+/**
+ * Mirrors expo-background-task BackgroundTaskResult enum values (Success = 1, Failed = 2).
+ */
 export enum BackgroundSyncResult {
-  NoData = 1,
-  NewData = 2,
-  Failed = 3,
+  Success = 1,
+  Failed = 2,
+}
+
+export interface ExecuteSmartSyncOptions {
+  bypassQuietHours?: boolean;
+  isManualTest?: boolean;
 }
 
 let isSmartSyncRunning = false;
 const handledNotificationIds = new Set<string>();
+const webSettingsMemory = new Map<string, string>();
+let didPromptStartupPermission = false;
 
-// Lazy native module loaders to prevent crashes in Expo Go
+async function getSettingItem(key: string): Promise<string | null> {
+  if (Platform.OS === 'web') {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const v = window.localStorage.getItem(key);
+        if (v !== null) return v;
+      }
+    } catch {
+      // Ignore web storage errors
+    }
+    return webSettingsMemory.get(key) ?? null;
+  }
+  try {
+    return await SecureStore.getItemAsync(key);
+  } catch {
+    return null;
+  }
+}
+
+async function setSettingItem(key: string, value: string): Promise<void> {
+  if (Platform.OS === 'web') {
+    webSettingsMemory.set(key, value);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(key, value);
+      }
+    } catch {
+      // Ignore web storage errors
+    }
+    return;
+  }
+  try {
+    await SecureStore.setItemAsync(key, value);
+  } catch {
+    // Ignore SecureStore write errors
+  }
+}
+
+async function deleteSettingItem(key: string): Promise<void> {
+  if (Platform.OS === 'web') {
+    webSettingsMemory.delete(key);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.removeItem(key);
+      }
+    } catch {
+      // Ignore web storage errors
+    }
+    return;
+  }
+  try {
+    await SecureStore.deleteItemAsync(key);
+  } catch {
+    // Ignore SecureStore delete errors
+  }
+}
+
+// Lazy native module loaders to prevent crashes in Expo Go / Web
 function getNotifications(): typeof NotificationsType | null {
-  if (isExpoGo) return null;
+  if (isExpoGo || Platform.OS === 'web') return null;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     return require('expo-notifications');
@@ -75,7 +176,7 @@ function getNotifications(): typeof NotificationsType | null {
 }
 
 function getTaskManager(): typeof TaskManagerType | null {
-  if (isExpoGo) return null;
+  if (isExpoGo || Platform.OS === 'web') return null;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     return require('expo-task-manager');
@@ -85,15 +186,112 @@ function getTaskManager(): typeof TaskManagerType | null {
   }
 }
 
-function getBackgroundFetch(): typeof BackgroundFetchType | null {
-  if (isExpoGo) return null;
+function getBackgroundTask(): typeof BackgroundTaskType | null {
+  if (isExpoGo || Platform.OS === 'web') return null;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    return require('expo-background-fetch');
+    return require('expo-background-task');
   } catch (err) {
-    console.warn('[SmartSync] expo-background-fetch unavailable in current runtime:', err);
+    console.warn('[SmartSync] expo-background-task unavailable in current runtime:', err);
     return null;
   }
+}
+
+export function clampSyncInterval(minutes: number): number {
+  if (!Number.isFinite(minutes)) return DEFAULT_SYNC_SETTINGS.intervalMinutes;
+  return Math.min(
+    Math.max(Math.round(minutes), MIN_SYNC_INTERVAL_MINUTES),
+    MAX_SYNC_INTERVAL_MINUTES
+  );
+}
+
+export function formatClockTime(hour: number, minute: number): string {
+  const h = Math.min(Math.max(Math.floor(hour), 0), 23);
+  const m = Math.min(Math.max(Math.floor(minute), 0), 59);
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+function clampHour(val: unknown, fallback: number): number {
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.min(Math.max(Math.floor(n), 0), 23) : fallback;
+}
+
+function clampMinute(val: unknown, fallback: number): number {
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.min(Math.max(Math.floor(n), 0), 59) : fallback;
+}
+
+export function normalizeSyncSettings(raw: Partial<SyncSettings> | null | undefined): SyncSettings {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ...DEFAULT_SYNC_SETTINGS,
+      categories: { ...DEFAULT_SYNC_SETTINGS.categories },
+    };
+  }
+  const cats = raw.categories;
+  return {
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_SYNC_SETTINGS.enabled,
+    intervalMinutes: clampSyncInterval(
+      typeof raw.intervalMinutes === 'number'
+        ? raw.intervalMinutes
+        : DEFAULT_SYNC_SETTINGS.intervalMinutes
+    ),
+    quietHoursEnabled:
+      typeof raw.quietHoursEnabled === 'boolean'
+        ? raw.quietHoursEnabled
+        : DEFAULT_SYNC_SETTINGS.quietHoursEnabled,
+    quietStartHour: clampHour(raw.quietStartHour, DEFAULT_SYNC_SETTINGS.quietStartHour),
+    quietStartMinute: clampMinute(raw.quietStartMinute, DEFAULT_SYNC_SETTINGS.quietStartMinute),
+    quietEndHour: clampHour(raw.quietEndHour, DEFAULT_SYNC_SETTINGS.quietEndHour),
+    quietEndMinute: clampMinute(raw.quietEndMinute, DEFAULT_SYNC_SETTINGS.quietEndMinute),
+    pauseWeekends:
+      typeof raw.pauseWeekends === 'boolean'
+        ? raw.pauseWeekends
+        : DEFAULT_SYNC_SETTINGS.pauseWeekends,
+    categories: {
+      messages:
+        typeof cats?.messages === 'boolean'
+          ? cats.messages
+          : DEFAULT_SYNC_SETTINGS.categories.messages,
+      grades:
+        typeof cats?.grades === 'boolean'
+          ? cats.grades
+          : DEFAULT_SYNC_SETTINGS.categories.grades,
+      timetable:
+        typeof cats?.timetable === 'boolean'
+          ? cats.timetable
+          : DEFAULT_SYNC_SETTINGS.categories.timetable,
+      attendance:
+        typeof cats?.attendance === 'boolean'
+          ? cats.attendance
+          : DEFAULT_SYNC_SETTINGS.categories.attendance,
+    },
+  };
+}
+
+/**
+ * Returns true if background sync should currently stay quiet (weekend pause or Quiet Hours window).
+ * Supports both overnight spans (e.g. 22:00 -> 07:00) and same-day spans (e.g. 08:00 -> 15:00).
+ */
+export function isWithinQuietHours(settings: SyncSettings, now: Date = new Date()): boolean {
+  const day = now.getDay(); // 0 = Sunday, 6 = Saturday
+  if (settings.pauseWeekends && (day === 0 || day === 6)) {
+    return true;
+  }
+  if (!settings.quietHoursEnabled) {
+    return false;
+  }
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  const startMinutes = settings.quietStartHour * 60 + settings.quietStartMinute;
+  const endMinutes = settings.quietEndHour * 60 + settings.quietEndMinute;
+  if (startMinutes === endMinutes) {
+    return false;
+  }
+  if (startMinutes < endMinutes) {
+    return nowMinutes >= startMinutes && nowMinutes < endMinutes;
+  }
+  // Overnight quiet window (e.g. 22:00 -> 07:00)
+  return nowMinutes >= startMinutes || nowMinutes < endMinutes;
 }
 
 /**
@@ -138,71 +336,79 @@ export async function setupNotificationChannelAsync(): Promise<void> {
     });
   } catch (e) {
     console.warn('[SmartSync] Failed to setup notification channel:', e);
+    logWarn('SmartSync', 'Nie udało się skonfigurować kanałów powiadomień Android', String(e));
   }
 }
 
 /**
- * Check if the current time is within school hours (Mon-Fri, 07:30 - 18:00)
- */
-export function isWithinSchoolHours(): boolean {
-  const now = new Date();
-  const day = now.getDay(); // 0 = Sunday, 6 = Saturday
-  if (day === 0 || day === 6) {
-    return false; // Weekend
-  }
-  const minutes = now.getHours() * 60 + now.getMinutes();
-  return minutes >= 450 && minutes <= 1080; // 07:30 (450) to 18:00 (1080)
-}
-
-/**
- * Load user sync settings from SecureStore
+ * Load user sync settings from storage (migrates older schema cleanly)
  */
 export async function getSyncSettings(): Promise<SyncSettings> {
   try {
-    const raw = await SecureStore.getItemAsync(SETTINGS_KEY);
-    if (!raw) return DEFAULT_SYNC_SETTINGS;
-    return { ...DEFAULT_SYNC_SETTINGS, ...JSON.parse(raw) };
+    const raw = await getSettingItem(SETTINGS_KEY);
+    if (!raw) {
+      return normalizeSyncSettings(null);
+    }
+    return normalizeSyncSettings(JSON.parse(raw));
   } catch {
-    return DEFAULT_SYNC_SETTINGS;
+    return normalizeSyncSettings(null);
   }
 }
 
 /**
- * Save user sync settings to SecureStore and update BackgroundFetch registration
+ * Save user sync settings and update BackgroundTask WorkManager/BGTaskScheduler registration
  */
-export async function saveSyncSettings(settings: SyncSettings): Promise<void> {
+export async function saveSyncSettings(settings: SyncSettings): Promise<SyncSettings> {
+  const normalized = normalizeSyncSettings(settings);
   try {
-    await SecureStore.setItemAsync(SETTINGS_KEY, JSON.stringify(settings));
-    if (settings.enabled) {
-      await registerBackgroundSyncAsync(settings.intervalMinutes, true);
+    await setSettingItem(SETTINGS_KEY, JSON.stringify(normalized));
+    if (normalized.enabled) {
+      await registerBackgroundSyncAsync(normalized.intervalMinutes, true);
     } else {
       await unregisterBackgroundSyncAsync();
     }
   } catch (err) {
     console.error('[SmartSync] Failed to save sync settings:', err);
+    logError('SmartSync', 'Błąd zapisu ustawień powiadomień', String(err));
+  }
+  return normalized;
+}
+
+async function cleanupLegacyBackgroundFetchTask(): Promise<void> {
+  const TaskManager = getTaskManager();
+  if (!TaskManager) return;
+  try {
+    const legacyRegistered = await TaskManager.isTaskRegisteredAsync(LEGACY_BACKGROUND_SYNC_TASK);
+    if (legacyRegistered) {
+      await TaskManager.unregisterTaskAsync(LEGACY_BACKGROUND_SYNC_TASK);
+      logInfo('SmartSync', 'Wyrejestrowano starsze zadanie background-fetch (v1)');
+    }
+  } catch {
+    // Legacy task already removed or unavailable
   }
 }
 
 /**
- * Register background fetch task with the specified interval.
- * Avoids unregistering an already-registered task at the same interval unless `forceReplace` is true,
- * preventing Android WorkManager from resetting its periodic timer on every app launch.
+ * Register periodic background sync task using expo-background-task (WorkManager / BGTaskScheduler).
+ * Note: minimumInterval is in MINUTES (clamped >= 15 by Android WorkManager & iOS BGTaskScheduler).
  */
 export async function registerBackgroundSyncAsync(
   intervalMinutes: number = 30,
   forceReplace: boolean = false
 ): Promise<boolean> {
-  if (isExpoGo) {
+  if (isExpoGo || Platform.OS === 'web') {
     return false;
   }
   try {
     const TaskManager = getTaskManager();
-    const BackgroundFetch = getBackgroundFetch();
-    if (!TaskManager || !BackgroundFetch) return false;
+    const BackgroundTask = getBackgroundTask();
+    if (!TaskManager || !BackgroundTask) return false;
 
-    const clampedMinutes = Math.max(intervalMinutes, 15);
+    await cleanupLegacyBackgroundFetchTask();
+
+    const clampedMinutes = clampSyncInterval(intervalMinutes);
     const isRegistered = await TaskManager.isTaskRegisteredAsync(BACKGROUND_SYNC_TASK);
-    const prevIntervalRaw = await SecureStore.getItemAsync(LAST_REGISTERED_INTERVAL_KEY);
+    const prevIntervalRaw = await getSettingItem(LAST_REGISTERED_INTERVAL_KEY);
     const prevInterval = prevIntervalRaw ? Number(prevIntervalRaw) : null;
 
     if (isRegistered && !forceReplace && prevInterval === clampedMinutes) {
@@ -210,27 +416,31 @@ export async function registerBackgroundSyncAsync(
     }
 
     if (isRegistered) {
-      await BackgroundFetch.unregisterTaskAsync(BACKGROUND_SYNC_TASK);
+      await BackgroundTask.unregisterTaskAsync(BACKGROUND_SYNC_TASK);
     }
 
-    await BackgroundFetch.registerTaskAsync(BACKGROUND_SYNC_TASK, {
-      minimumInterval: clampedMinutes * 60,
-      stopOnTerminate: false,
-      startOnBoot: true,
+    await BackgroundTask.registerTaskAsync(BACKGROUND_SYNC_TASK, {
+      minimumInterval: clampedMinutes,
     });
-    await SecureStore.setItemAsync(LAST_REGISTERED_INTERVAL_KEY, String(clampedMinutes));
+    await setSettingItem(LAST_REGISTERED_INTERVAL_KEY, String(clampedMinutes));
+    logInfo(
+      'SmartSync',
+      `Zarejestrowano synchronizację w tle (WorkManager/BGTask)`,
+      `interval=${clampedMinutes}min, forceReplace=${forceReplace}`
+    );
     return true;
   } catch (error) {
-    console.warn('[SmartSync] BackgroundFetch registration warning:', error);
+    console.warn('[SmartSync] BackgroundTask registration warning:', error);
+    logWarn('SmartSync', 'Ostrzeżenie rejestracji zadania w tle', String(error));
     return false;
   }
 }
 
 /**
- * Synchronize OS BackgroundFetch registration with the user's saved SyncSettings on app launch.
+ * Synchronize OS BackgroundTask registration with the user's saved SyncSettings on app launch.
  */
 export async function syncBackgroundRegistrationWithSettings(): Promise<void> {
-  if (isExpoGo) return;
+  if (isExpoGo || Platform.OS === 'web') return;
   try {
     await setupNotificationChannelAsync();
     const settings = await getSyncSettings();
@@ -241,47 +451,152 @@ export async function syncBackgroundRegistrationWithSettings(): Promise<void> {
     await registerBackgroundSyncAsync(settings.intervalMinutes, false);
   } catch (err) {
     console.warn('[SmartSync] syncBackgroundRegistrationWithSettings warning:', err);
+    logWarn('SmartSync', 'Błąd inicjalizacji harmonogramu w tle', String(err));
   }
 }
 
 /**
- * Unregister background fetch task
+ * Unregister background sync task
  */
 export async function unregisterBackgroundSyncAsync(): Promise<void> {
-  if (isExpoGo) return;
+  if (isExpoGo || Platform.OS === 'web') return;
   try {
     const TaskManager = getTaskManager();
-    const BackgroundFetch = getBackgroundFetch();
-    if (!TaskManager || !BackgroundFetch) return;
+    const BackgroundTask = getBackgroundTask();
+    if (!TaskManager || !BackgroundTask) return;
+
+    await cleanupLegacyBackgroundFetchTask();
 
     const isRegistered = await TaskManager.isTaskRegisteredAsync(BACKGROUND_SYNC_TASK);
     if (isRegistered) {
-      await BackgroundFetch.unregisterTaskAsync(BACKGROUND_SYNC_TASK);
+      await BackgroundTask.unregisterTaskAsync(BACKGROUND_SYNC_TASK);
+      logInfo('SmartSync', 'Wyłączono synchronizację w tle');
     }
-    await SecureStore.deleteItemAsync(LAST_REGISTERED_INTERVAL_KEY);
-  } catch {}
+    await deleteSettingItem(LAST_REGISTERED_INTERVAL_KEY);
+  } catch {
+    // Ignore unregister errors
+  }
+}
+
+/**
+ * Read current OS notification permission status without triggering a system prompt.
+ */
+export async function getNotificationPermissionStatus(): Promise<NotificationPermissionStatus> {
+  if (isExpoGo || Platform.OS === 'web') {
+    return 'unavailable';
+  }
+  try {
+    const Notifications = getNotifications();
+    if (!Notifications) return 'unavailable';
+    const { status } = await Notifications.getPermissionsAsync();
+    if (status === 'granted') return 'granted';
+    if (status === 'denied') return 'denied';
+    return 'undetermined';
+  } catch {
+    return 'unavailable';
+  }
 }
 
 /**
  * Request notification permissions from the user
  */
 export async function requestNotificationPermissions(): Promise<boolean> {
-  if (isExpoGo) {
+  if (isExpoGo || Platform.OS === 'web') {
     return false;
   }
   try {
     const Notifications = getNotifications();
     if (!Notifications) return false;
 
+    await setupNotificationChannelAsync();
     const { status: existingStatus } = await Notifications.getPermissionsAsync();
     let finalStatus = existingStatus;
     if (existingStatus !== 'granted') {
       const { status } = await Notifications.requestPermissionsAsync();
       finalStatus = status;
     }
+    logInfo('SmartSync', `Status uprawnień powiadomień: ${finalStatus}`);
     return finalStatus === 'granted';
+  } catch (err) {
+    logWarn('SmartSync', 'Błąd podczas sprawdzania uprawnień powiadomień', String(err));
+    return false;
+  }
+}
+
+/**
+ * Automatically prompts once after sign-in when notifications are enabled by default
+ * and Android 13+/iOS permission has not been asked yet.
+ */
+export async function ensureNotificationPermissionsOnStartup(): Promise<boolean> {
+  if (isExpoGo || Platform.OS === 'web' || didPromptStartupPermission) {
+    return false;
+  }
+  try {
+    const settings = await getSyncSettings();
+    if (!settings.enabled) return false;
+    const status = await getNotificationPermissionStatus();
+    if (status === 'granted') {
+      didPromptStartupPermission = true;
+      return true;
+    }
+    if (status === 'undetermined') {
+      didPromptStartupPermission = true;
+      return await requestNotificationPermissions();
+    }
+    didPromptStartupPermission = true;
+    logWarn('SmartSync', 'Powiadomienia systemowe są zablokowane (status=denied)');
+    return false;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Fires an immediate test notification through the real Android/iOS channel so the user
+ * can verify OS permissions and notification delivery without waiting for WorkManager.
+ */
+export async function sendTestNotificationAsync(): Promise<{ ok: boolean; error?: string }> {
+  if (Platform.OS === 'web') {
+    logInfo('SmartSync', 'Test powiadomienia (tryb web — brak natywnych powiadomień)');
+    return {
+      ok: false,
+      error: 'Powiadomienia natywne są dostępne wyłącznie w aplikacji Android / iOS.',
+    };
+  }
+  if (isExpoGo) {
+    return {
+      ok: false,
+      error: 'Test natywnych powiadomień wymaga zainstalowanego pliku APK / IPA.',
+    };
+  }
+  try {
+    const Notifications = getNotifications();
+    if (!Notifications) {
+      return { ok: false, error: 'Moduł powiadomień jest niedostępny.' };
+    }
+    const granted = await requestNotificationPermissions();
+    if (!granted) {
+      return {
+        ok: false,
+        error: 'Brak zgody systemu na powiadomienia. Włącz je w ustawieniach telefonu.',
+      };
+    }
+    await setupNotificationChannelAsync();
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: 'Ligmus — test powiadomień',
+        body: 'Powiadomienia działają poprawnie. Nowe wiadomości i oceny będą dostarczane w tle.',
+        data: { url: '/messages', forceForeground: true },
+        sound: 'default',
+      },
+      trigger: Platform.OS === 'android' ? { channelId: 'librus-messages' } : null,
+    });
+    logInfo('SmartSync', 'Wysłano testowe powiadomienie lokalne (kanał librus-messages)');
+    return { ok: true };
+  } catch (err: any) {
+    const msg = err?.message || String(err);
+    logError('SmartSync', 'Błąd wysyłania testowego powiadomienia', msg);
+    return { ok: false, error: msg };
   }
 }
 
@@ -289,7 +604,7 @@ export async function requestNotificationPermissions(): Promise<boolean> {
  * Check if the app was launched from a killed state by tapping a notification.
  */
 export async function getInitialNotificationUrlAsync(): Promise<string | null> {
-  if (isExpoGo) return null;
+  if (isExpoGo || Platform.OS === 'web') return null;
   try {
     const Notifications = getNotifications();
     if (!Notifications) return null;
@@ -321,7 +636,7 @@ export async function getInitialNotificationUrlAsync(): Promise<string | null> {
 export function addNotificationResponseListener(
   callback: (url: string) => void
 ): (() => void) | null {
-  if (isExpoGo) return null;
+  if (isExpoGo || Platform.OS === 'web') return null;
   try {
     const Notifications = getNotifications();
     if (!Notifications) return null;
@@ -340,7 +655,9 @@ export function addNotificationResponseListener(
     return () => {
       try {
         subscription.remove();
-      } catch {}
+      } catch {
+        // Ignore remove errors
+      }
     };
   } catch (e) {
     console.warn('[SmartSync] addNotificationResponseListener warning:', e);
@@ -380,36 +697,46 @@ async function handleBackgroundInvalidAuthIfNeeded(
 /**
  * Core background synchronization function (messages + grades + timetable changes + attendance)
  */
-export async function executeSmartSync(): Promise<number> {
-  if (isExpoGo || isSmartSyncRunning) {
-    return BackgroundSyncResult.NoData;
+export async function executeSmartSync(options: ExecuteSmartSyncOptions = {}): Promise<number> {
+  if ((isExpoGo && !options.isManualTest) || isSmartSyncRunning) {
+    return BackgroundSyncResult.Success;
   }
 
   isSmartSyncRunning = true;
+  const startedAt = Date.now();
   try {
     const settings = await getSyncSettings();
-    if (!settings.enabled) {
-      return BackgroundSyncResult.NoData;
+    if (!settings.enabled && !options.isManualTest) {
+      return BackgroundSyncResult.Success;
     }
 
-    if (settings.smartHoursEnabled && !isWithinSchoolHours()) {
-      return BackgroundSyncResult.NoData;
+    if (!options.bypassQuietHours && isWithinQuietHours(settings)) {
+      logInfo(
+        'SmartSync',
+        'Pominięto synchronizację w tle (aktywna cisza / weekend)',
+        `${formatClockTime(settings.quietStartHour, settings.quietStartMinute)}–${formatClockTime(settings.quietEndHour, settings.quietEndMinute)}`
+      );
+      return BackgroundSyncResult.Success;
     }
 
     const hasSession = await librusClient.checkSavedSession();
     if (!hasSession) {
-      return BackgroundSyncResult.NoData;
+      logInfo('SmartSync', 'Pominięto synchronizację w tle — brak zapisanej sesji');
+      return BackgroundSyncResult.Success;
     }
 
     const Notifications = getNotifications();
-    const shouldNotifyUser = Boolean(Notifications) && AppState.currentState !== 'active';
+    const shouldNotifyUser =
+      Boolean(Notifications) &&
+      (AppState.currentState !== 'active' || Boolean(options.isManualTest));
     if (shouldNotifyUser) {
       await setupNotificationChannelAsync();
     }
 
     // Pause background sync if stored password was already rejected by Librus (prevents account rate-limiting)
     if (await handleBackgroundInvalidAuthIfNeeded(Notifications, shouldNotifyUser)) {
-      return BackgroundSyncResult.NoData;
+      logWarn('SmartSync', 'Przerwano synchronizację — wymagana aktualizacja hasła');
+      return BackgroundSyncResult.Success;
     }
 
     // Snapshot existing caches and persistent deduplication state BEFORE scraping live pages
@@ -422,11 +749,13 @@ export async function executeSmartSync(): Promise<number> {
     const oldInbox: LibrusMessageSummary[] = getCachedMessages('inbox') ?? [];
 
     let cachedGrades: SubjectGrades[] = [];
-    const cachedRaw = await SecureStore.getItemAsync(GRADES_CACHE_KEY);
+    const cachedRaw = await getSettingItem(GRADES_CACHE_KEY);
     if (cachedRaw) {
       try {
         cachedGrades = JSON.parse(cachedRaw);
-      } catch {}
+      } catch {
+        // Ignore malformed grades cache
+      }
     }
     const existingGradeIds = new Set<string>();
     for (const sub of cachedGrades) {
@@ -459,8 +788,9 @@ export async function executeSmartSync(): Promise<number> {
     collectOldLessons(oldTodayWeek, todayIso);
     collectOldLessons(oldTomorrowWeek, tomorrowIso);
 
-    let foundNewData = false;
+    let notificationsSent = 0;
     let syncedInbox: LibrusMessageSummary[] = oldInbox;
+    const { categories } = settings;
 
     // --- 1. MESSAGES DIFF (Top priority + warms/refreshes Librus session once before parallel calls) ---
     try {
@@ -479,7 +809,7 @@ export async function executeSmartSync(): Promise<number> {
 
       // If warming the session detected changed/invalid credentials, notify once & abort remaining fetches
       if (await handleBackgroundInvalidAuthIfNeeded(Notifications, shouldNotifyUser)) {
-        return BackgroundSyncResult.NoData;
+        return BackgroundSyncResult.Success;
       }
 
       if (freshInbox && freshInbox.length > 0) {
@@ -516,43 +846,43 @@ export async function executeSmartSync(): Promise<number> {
             }
           }
 
-          if (newUnread.length > 0) {
-            foundNewData = true;
-            if (shouldNotifyUser && Notifications) {
-              if (newUnread.length <= 2) {
-                for (const msg of newUnread) {
-                  await Notifications.scheduleNotificationAsync({
-                    content: {
-                      title: `Nowa wiadomość: ${msg.sender}`,
-                      body: msg.subject,
-                      data: { url: '/messages' },
-                      sound: 'default',
-                    },
-                    trigger: Platform.OS === 'android' ? { channelId: 'librus-messages' } : null,
-                  });
-                }
-              } else {
-                const senders = newUnread
-                  .slice(0, 3)
-                  .map((m) => m.sender)
-                  .join(', ');
-                const extra = newUnread.length > 3 ? ` i ${newUnread.length - 3} więcej` : '';
+          if (newUnread.length > 0 && categories.messages && shouldNotifyUser && Notifications) {
+            if (newUnread.length <= 2) {
+              for (const msg of newUnread) {
                 await Notifications.scheduleNotificationAsync({
                   content: {
-                    title: `Nowe wiadomości (${newUnread.length})`,
-                    body: `Od: ${senders}${extra}`,
+                    title: `Nowa wiadomość: ${msg.sender}`,
+                    body: msg.subject,
                     data: { url: '/messages' },
                     sound: 'default',
                   },
                   trigger: Platform.OS === 'android' ? { channelId: 'librus-messages' } : null,
                 });
+                notificationsSent += 1;
               }
+            } else {
+              const senders = newUnread
+                .slice(0, 3)
+                .map((m) => m.sender)
+                .join(', ');
+              const extra = newUnread.length > 3 ? ` i ${newUnread.length - 3} więcej` : '';
+              await Notifications.scheduleNotificationAsync({
+                content: {
+                  title: `Nowe wiadomości (${newUnread.length})`,
+                  body: `Od: ${senders}${extra}`,
+                  data: { url: '/messages' },
+                  sound: 'default',
+                },
+                trigger: Platform.OS === 'android' ? { channelId: 'librus-messages' } : null,
+              });
+              notificationsSent += 1;
             }
           }
         }
       }
     } catch (msgErr) {
       console.warn('[SmartSync] Messages check warning:', msgErr);
+      logWarn('SmartSync', 'Ostrzeżenie podczas sprawdzania wiadomości', String(msgErr));
     }
 
     // --- 2. PARALLEL GRADES + LIGHTWEIGHT ATTENDANCE + TIMETABLE + SILENT FEED DIFF ---
@@ -563,14 +893,18 @@ export async function executeSmartSync(): Promise<number> {
       tomorrowWeekSettled,
       annSettled,
     ] = await Promise.allSettled([
-      librusClient.getGrades(),
-      librusClient.getAttendanceAndRealizations({ includeRealizations: false }),
-      librusClient.getWeek(todayWeekStart),
-      tomorrowWeekStart === todayWeekStart
-        ? Promise.resolve<WeekSchedule | null>(null)
-        : librusClient.getWeek(tomorrowWeekStart),
+      categories.grades ? librusClient.getGrades() : Promise.resolve<SubjectGrades[]>([]),
+      categories.attendance
+        ? librusClient.getAttendanceAndRealizations({ includeRealizations: false })
+        : Promise.resolve(null),
+      categories.timetable ? librusClient.getWeek(todayWeekStart) : Promise.resolve<WeekSchedule | null>(null),
+      categories.timetable && tomorrowWeekStart !== todayWeekStart
+        ? librusClient.getWeek(tomorrowWeekStart)
+        : Promise.resolve<WeekSchedule | null>(null),
       librusClient.getAnnouncements(),
-      librusClient.getTerminarzMonth(now.getFullYear(), now.getMonth() + 1),
+      categories.timetable
+        ? librusClient.getTerminarzMonth(now.getFullYear(), now.getMonth() + 1)
+        : Promise.resolve([]),
     ]);
 
     // 2A. Grades diff
@@ -599,44 +933,43 @@ export async function executeSmartSync(): Promise<number> {
           }
         }
 
-        if (newGrades.length > 0) {
-          foundNewData = true;
-          if (shouldNotifyUser && Notifications) {
-            if (newGrades.length === 1) {
-              const { subjectName, grade } = newGrades[0];
-              await Notifications.scheduleNotificationAsync({
-                content: {
-                  title: `Nowa ocena: ${subjectName} - ${grade.value}`,
-                  body: `${grade.category} (waga ${grade.weight})${grade.comment ? ' • ' + grade.comment : ''}`,
-                  data: { url: '/grades' },
-                  sound: 'default',
-                },
-                trigger: Platform.OS === 'android' ? { channelId: 'librus-grades' } : null,
-              });
-            } else {
-              const summary = newGrades
-                .slice(0, 3)
-                .map((n) => `${n.subjectName}: ${n.grade.value}`)
-                .join(', ');
-              const extra = newGrades.length > 3 ? ` i ${newGrades.length - 3} więcej` : '';
+        if (newGrades.length > 0 && categories.grades && shouldNotifyUser && Notifications) {
+          if (newGrades.length === 1) {
+            const { subjectName, grade } = newGrades[0];
+            await Notifications.scheduleNotificationAsync({
+              content: {
+                title: `Nowa ocena: ${subjectName} - ${grade.value}`,
+                body: `${grade.category} (waga ${grade.weight})${grade.comment ? ' • ' + grade.comment : ''}`,
+                data: { url: '/grades' },
+                sound: 'default',
+              },
+              trigger: Platform.OS === 'android' ? { channelId: 'librus-grades' } : null,
+            });
+            notificationsSent += 1;
+          } else {
+            const summary = newGrades
+              .slice(0, 3)
+              .map((n) => `${n.subjectName}: ${n.grade.value}`)
+              .join(', ');
+            const extra = newGrades.length > 3 ? ` i ${newGrades.length - 3} więcej` : '';
 
-              await Notifications.scheduleNotificationAsync({
-                content: {
-                  title: `Nowe oceny (${newGrades.length})`,
-                  body: `${summary}${extra}`,
-                  data: { url: '/grades' },
-                  sound: 'default',
-                },
-                trigger: Platform.OS === 'android' ? { channelId: 'librus-grades' } : null,
-              });
-            }
+            await Notifications.scheduleNotificationAsync({
+              content: {
+                title: `Nowe oceny (${newGrades.length})`,
+                body: `${summary}${extra}`,
+                data: { url: '/grades' },
+                sound: 'default',
+              },
+              trigger: Platform.OS === 'android' ? { channelId: 'librus-grades' } : null,
+            });
+            notificationsSent += 1;
           }
         }
       }
     }
 
     // 2B. Attendance diff
-    if (attSettled.status === 'fulfilled' && attSettled.value.marks.length > 0) {
+    if (attSettled.status === 'fulfilled' && attSettled.value && attSettled.value.marks.length > 0) {
       const freshMarks = attSettled.value.marks;
       if (!syncState.seededAttendance && oldMarkIds.size > 0) {
         oldMarkIds.forEach((id) => notifiedAttendanceSet.add(id));
@@ -659,23 +992,21 @@ export async function executeSmartSync(): Promise<number> {
           notifiedAttendanceSet.add(m.id);
         }
 
-        if (newAlertMarks.length > 0) {
-          foundNewData = true;
-          if (shouldNotifyUser && Notifications) {
-            for (const mark of newAlertMarks.slice(0, 3)) {
-              const label = mark.kind === 'late' ? 'Spóźnienie' : 'Nieobecność';
-              const subj = mark.subject || 'Zajęcia lekcyjne';
-              const lessonLabel = mark.hourNumber ? `${mark.hourNumber}. lekcja` : '';
-              await Notifications.scheduleNotificationAsync({
-                content: {
-                  title: `${label}: ${subj}${lessonLabel ? ` (${lessonLabel})` : ''}`,
-                  body: `${mark.name}${mark.date ? ' • ' + mark.date : ''}`,
-                  data: { url: '/timetable' },
-                  sound: 'default',
-                },
-                trigger: Platform.OS === 'android' ? { channelId: 'librus-timetable' } : null,
-              });
-            }
+        if (newAlertMarks.length > 0 && categories.attendance && shouldNotifyUser && Notifications) {
+          for (const mark of newAlertMarks.slice(0, 3)) {
+            const label = mark.kind === 'late' ? 'Spóźnienie' : 'Nieobecność';
+            const subj = mark.subject || 'Zajęcia lekcyjne';
+            const lessonLabel = mark.hourNumber ? `${mark.hourNumber}. lekcja` : '';
+            await Notifications.scheduleNotificationAsync({
+              content: {
+                title: `${label}: ${subj}${lessonLabel ? ` (${lessonLabel})` : ''}`,
+                body: `${mark.name}${mark.date ? ' • ' + mark.date : ''}`,
+                data: { url: '/timetable' },
+                sound: 'default',
+              },
+              trigger: Platform.OS === 'android' ? { channelId: 'librus-timetable' } : null,
+            });
+            notificationsSent += 1;
           }
         }
       }
@@ -690,7 +1021,7 @@ export async function executeSmartSync(): Promise<number> {
           ? tomorrowWeekSettled.value
           : null;
 
-    if (oldLessonsById.size > 0) {
+    if (categories.timetable && oldLessonsById.size > 0) {
       const checkDayDiffs = async (
         wk: WeekSchedule | null,
         dateIso: string,
@@ -707,7 +1038,6 @@ export async function executeSmartSync(): Promise<number> {
             const diffKey = `${dateIso}:${lesson.id}:cancelled`;
             if (notifiedTimetableSet.has(diffKey)) continue;
             notifiedTimetableSet.add(diffKey);
-            foundNewData = true;
             if (shouldNotifyUser && Notifications) {
               await Notifications.scheduleNotificationAsync({
                 content: {
@@ -718,12 +1048,12 @@ export async function executeSmartSync(): Promise<number> {
                 },
                 trigger: Platform.OS === 'android' ? { channelId: 'librus-timetable' } : null,
               });
+              notificationsSent += 1;
             }
           } else if (!prev.isSubstitution && lesson.isSubstitution && !lesson.isCancelled) {
             const diffKey = `${dateIso}:${lesson.id}:sub:${lesson.changeType || 'sub'}`;
             if (notifiedTimetableSet.has(diffKey)) continue;
             notifiedTimetableSet.add(diffKey);
-            foundNewData = true;
             if (shouldNotifyUser && Notifications) {
               const kindTitle = lesson.changeType === 'room' ? 'Zmiana sali' : 'Zastępstwo';
               await Notifications.scheduleNotificationAsync({
@@ -735,6 +1065,7 @@ export async function executeSmartSync(): Promise<number> {
                 },
                 trigger: Platform.OS === 'android' ? { channelId: 'librus-timetable' } : null,
               });
+              notificationsSent += 1;
             }
           }
         }
@@ -762,7 +1093,7 @@ export async function executeSmartSync(): Promise<number> {
         announcements:
           annSettled.status === 'fulfilled' ? annSettled.value : getCachedAnnouncements(),
         attendanceMarks:
-          attSettled.status === 'fulfilled' && attSettled.value.marks.length > 0
+          attSettled.status === 'fulfilled' && attSettled.value && attSettled.value.marks.length > 0
             ? attSettled.value.marks
             : oldMarks,
         weeks: getAllCachedWeeks(),
@@ -776,34 +1107,62 @@ export async function executeSmartSync(): Promise<number> {
       console.warn('[SmartSync] Activity feed reconciliation warning:', feedErr);
     }
 
-    return foundNewData ? BackgroundSyncResult.NewData : BackgroundSyncResult.NoData;
+    const elapsedMs = Date.now() - startedAt;
+    logInfo(
+      'SmartSync',
+      `Synchronizacja zakończona (${elapsedMs} ms)`,
+      `powiadomienia=${notificationsSent}, stan=${AppState.currentState}`
+    );
+
+    return BackgroundSyncResult.Success;
   } catch (error) {
     console.error('[SmartSync] Error during background smart sync:', error);
+    logError('SmartSync', 'Błąd synchronizacji w tle', String(error));
     return BackgroundSyncResult.Failed;
   } finally {
     isSmartSyncRunning = false;
   }
 }
 
+export async function runManualBackgroundSyncTestAsync(): Promise<{
+  ok: boolean;
+  message: string;
+}> {
+  const res = await executeSmartSync({ bypassQuietHours: true, isManualTest: true });
+  if (res === BackgroundSyncResult.Success) {
+    return {
+      ok: true,
+      message: 'Synchronizacja zakończona — szczegóły w Logach diagnostycznych',
+    };
+  }
+  return {
+    ok: false,
+    message: 'Synchronizacja nie powiodła się — sprawdź Logi diagnostyczne',
+  };
+}
+
 export const executeGradesSync = executeSmartSync;
 
 /**
- * Initialize foreground notification handler and task definition
+ * Initialize foreground notification handler and background task definition at module scope
  */
 export function initBackgroundSync(): void {
-  if (isExpoGo) return;
+  if (isExpoGo || Platform.OS === 'web') return;
   try {
     const Notifications = getNotifications();
     if (Notifications) {
       Notifications.setNotificationHandler({
-        handleNotification: async () => {
-          const isForeground = AppState.currentState === 'active';
+        handleNotification: async (notification) => {
+          const forceForeground = Boolean(
+            notification.request.content.data?.forceForeground
+          );
+          const shouldPresent = forceForeground || AppState.currentState !== 'active';
           return {
-            shouldShowAlert: !isForeground,
-            shouldPlaySound: !isForeground,
-            shouldSetBadge: !isForeground,
-            shouldShowBanner: !isForeground,
-            shouldShowList: !isForeground,
+            shouldShowAlert: shouldPresent,
+            shouldPlaySound: shouldPresent,
+            shouldSetBadge: shouldPresent,
+            shouldShowBanner: shouldPresent,
+            shouldShowList: shouldPresent,
           };
         },
       });
@@ -821,6 +1180,6 @@ export function initBackgroundSync(): void {
 }
 
 // Automatically initialize in custom dev builds / standalone environments
-if (!isExpoGo) {
+if (!isExpoGo && Platform.OS !== 'web') {
   initBackgroundSync();
 }

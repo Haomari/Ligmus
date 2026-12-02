@@ -13,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useLocalSearchParams } from 'expo-router';
 import { useLibrus } from '@/context/LibrusContext';
 import { DaySchedule, TerminarzEvent, TimetableLesson } from '@/types/librus';
@@ -235,6 +236,7 @@ export default function TimetableScreen() {
               changeType: undefined,
               note: undefined,
               original: undefined,
+              substitutionMeta: undefined,
               events: undefined,
             })),
         };
@@ -494,9 +496,12 @@ export default function TimetableScreen() {
     return () => clearTimeout(timer);
   }, [showInitialSpinner, SCREEN_WIDTH]);
 
+  const hasHeaderOverflowChips =
+    (showHeaderFreeBadge ? 1 : 0) + activeDayChips.length > 2;
+
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
-      {/* Header with Top-Right Scrollable Terminarz Event Chips */}
+      {/* Header with Top-Right Vertical Scrollable Terminarz Event Chips */}
       <View style={styles.header}>
         <View style={styles.headerLeftCol}>
           <View style={styles.headerTitleRow}>
@@ -513,11 +518,19 @@ export default function TimetableScreen() {
         </View>
 
         {(showHeaderFreeBadge || activeDayChips.length > 0) && (
-          <View style={styles.headerEventsWrap}>
+          <View
+            style={[
+              styles.headerEventsWrap,
+              hasHeaderOverflowChips && styles.headerEventsWrapOverflow,
+            ]}>
             <ScrollView
               nestedScrollEnabled
               showsVerticalScrollIndicator={false}
-              contentContainerStyle={styles.headerEventsScroll}>
+              style={styles.headerEventsScrollView}
+              contentContainerStyle={[
+                styles.headerEventsScroll,
+                hasHeaderOverflowChips && styles.headerEventsScrollOverflow,
+              ]}>
               {showHeaderFreeBadge && (
                 <TouchableOpacity
                   activeOpacity={0.8}
@@ -599,6 +612,15 @@ export default function TimetableScreen() {
                 );
               })}
             </ScrollView>
+
+            {hasHeaderOverflowChips && (
+              <LinearGradient
+                pointerEvents="none"
+                colors={['rgba(15, 23, 42, 0)', 'rgba(15, 23, 42, 0.72)', '#0f172a']}
+                locations={[0, 0.62, 1]}
+                style={styles.headerEventsBottomFade}
+              />
+            )}
           </View>
         )}
       </View>
@@ -738,13 +760,32 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   headerEventsWrap: {
-    maxWidth: '56%',
+    maxWidth: '58%',
     maxHeight: 68,
     flexShrink: 1,
+    position: 'relative',
+    overflow: 'hidden',
+  },
+  headerEventsWrapOverflow: {
+    maxHeight: 82,
+  },
+  headerEventsScrollView: {
+    width: '100%',
   },
   headerEventsScroll: {
+    width: '100%',
     alignItems: 'flex-end',
-    gap: 5,
+    gap: 6,
+  },
+  headerEventsScrollOverflow: {
+    paddingBottom: 24,
+  },
+  headerEventsBottomFade: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 28,
   },
   headerFreeDayPill: {
     backgroundColor: 'rgba(239, 68, 68, 0.14)',
@@ -781,6 +822,7 @@ const styles = StyleSheet.create({
     lineHeight: 14,
   },
   headerEventChip: {
+    maxWidth: '100%',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,

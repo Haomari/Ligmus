@@ -317,6 +317,9 @@ let cachedReleasesFetchedAt = 0;
 const RELEASES_CACHE_TTL_MS = 2 * 60 * 1000;
 
 async function fetchReleasesFromAtomFeed(): Promise<GitHubReleaseItem[]> {
+  if (Platform.OS === 'web') {
+    return [];
+  }
   try {
     const atomRes = await fetch(`https://github.com/${GITHUB_REPO}/releases.atom`, {
       method: 'GET',
@@ -412,12 +415,15 @@ async function fetchGitHubReleasesList(): Promise<GitHubReleaseItem[]> {
   }
 
   try {
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+    };
+    if (Platform.OS !== 'web') {
+      headers['User-Agent'] = 'Ligmus-Updater';
+    }
     const response = await fetch(GITHUB_RELEASES_URL, {
       method: 'GET',
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': 'Ligmus-Updater',
-      },
+      headers,
     });
 
     if (response.ok) {
@@ -469,57 +475,59 @@ async function resolveReleaseNotes(
 
   // If GitHub auto-generated only a "**Full Changelog**: .../compare/BASE...HEAD" line,
   // fetch the commits from the compare range (or the release tag commit) so the user sees the real diff!
-  try {
-    const compareRangeMatch = compareUrl?.match(/\/compare\/([^?\s#]+)/i);
-    if (compareRangeMatch?.[1]) {
-      const compareApiUrl = `https://api.github.com/repos/${GITHUB_REPO}/compare/${compareRangeMatch[1]}`;
-      const cmpRes = await fetch(compareApiUrl, {
+  if (Platform.OS !== 'web') {
+    try {
+      const compareRangeMatch = compareUrl?.match(/\/compare\/([^?\s#]+)/i);
+      if (compareRangeMatch?.[1]) {
+        const compareApiUrl = `https://api.github.com/repos/${GITHUB_REPO}/compare/${compareRangeMatch[1]}`;
+        const cmpRes = await fetch(compareApiUrl, {
+          method: 'GET',
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': 'Ligmus-Updater',
+          },
+        });
+        if (cmpRes.ok) {
+          const cmpJson = (await cmpRes.json()) as {
+            commits?: { commit?: { message?: string } }[];
+          };
+          const msgs = (cmpJson.commits ?? [])
+            .map((c) => c.commit?.message ?? '')
+            .filter(Boolean)
+            .reverse();
+          const formatted = formatCommitMessagesToBullets(msgs);
+          if (formatted) {
+            return { notes: formatted, compareUrl };
+          }
+        }
+      }
+
+      // Fallback: inspect commits at the release tag itself
+      const commitsApiUrl = `https://api.github.com/repos/${GITHUB_REPO}/commits?sha=${encodeURIComponent(
+        normalizedTag
+      )}&per_page=5`;
+      const commitsRes = await fetch(commitsApiUrl, {
         method: 'GET',
         headers: {
           Accept: 'application/vnd.github+json',
           'User-Agent': 'Ligmus-Updater',
         },
       });
-      if (cmpRes.ok) {
-        const cmpJson = (await cmpRes.json()) as {
-          commits?: { commit?: { message?: string } }[];
-        };
-        const msgs = (cmpJson.commits ?? [])
-          .map((c) => c.commit?.message ?? '')
-          .filter(Boolean)
-          .reverse();
-        const formatted = formatCommitMessagesToBullets(msgs);
-        if (formatted) {
-          return { notes: formatted, compareUrl };
+      if (commitsRes.ok) {
+        const commitsJson = (await commitsRes.json()) as {
+          commit?: { message?: string };
+        }[];
+        if (Array.isArray(commitsJson) && commitsJson.length > 0) {
+          const primaryMsg = commitsJson[0]?.commit?.message ?? '';
+          const formatted = formatCommitMessagesToBullets([primaryMsg]);
+          if (formatted) {
+            return { notes: formatted, compareUrl };
+          }
         }
       }
+    } catch {
+      // Ignore secondary changelog enrichment errors
     }
-
-    // Fallback: inspect commits at the release tag itself
-    const commitsApiUrl = `https://api.github.com/repos/${GITHUB_REPO}/commits?sha=${encodeURIComponent(
-      normalizedTag
-    )}&per_page=5`;
-    const commitsRes = await fetch(commitsApiUrl, {
-      method: 'GET',
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': 'Ligmus-Updater',
-      },
-    });
-    if (commitsRes.ok) {
-      const commitsJson = (await commitsRes.json()) as {
-        commit?: { message?: string };
-      }[];
-      if (Array.isArray(commitsJson) && commitsJson.length > 0) {
-        const primaryMsg = commitsJson[0]?.commit?.message ?? '';
-        const formatted = formatCommitMessagesToBullets([primaryMsg]);
-        if (formatted) {
-          return { notes: formatted, compareUrl };
-        }
-      }
-    }
-  } catch {
-    // Ignore secondary changelog enrichment errors
   }
 
   return {

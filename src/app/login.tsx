@@ -16,12 +16,23 @@ import { useLibrus } from '@/context/LibrusContext';
 
 export default function LoginScreen() {
   const router = useRouter();
-  const { login, isLoading } = useLibrus();
+  const { login, enterDemoPreviewMode, isLoading } = useLibrus();
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const isLocalhostWeb =
+    Platform.OS === 'web' &&
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+
+  const handleDemoPreview = () => {
+    setErrorMessage(null);
+    enterDemoPreviewMode();
+    router.replace('/');
+  };
 
   const handleLogin = async () => {
     if (!username.trim() || !password.trim()) {
@@ -113,6 +124,18 @@ export default function LoginScreen() {
                 <Text style={styles.loginButtonText}>Zaloguj do Librusa</Text>
               )}
             </TouchableOpacity>
+
+            {isLocalhostWeb && (
+              <TouchableOpacity
+                style={styles.previewButton}
+                activeOpacity={0.8}
+                onPress={handleDemoPreview}>
+                <Ionicons name="sparkles-outline" size={16} color="#38bdf8" />
+                <Text style={styles.previewButtonText}>
+                  Tryb podglądu UI (Dane testowe)
+                </Text>
+              </TouchableOpacity>
+            )}
           </View>
         </View>
       </KeyboardAvoidingView>
@@ -216,5 +239,22 @@ const styles = StyleSheet.create({
     color: '#ffffff',
     fontSize: 16,
     fontWeight: '700',
+  },
+  previewButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    height: 46,
+    borderRadius: 14,
+    backgroundColor: 'rgba(56, 189, 248, 0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(56, 189, 248, 0.28)',
+    marginTop: 2,
+  },
+  previewButtonText: {
+    color: '#38bdf8',
+    fontSize: 14,
+    fontWeight: '600',
   },
 });

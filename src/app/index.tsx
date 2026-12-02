@@ -225,6 +225,7 @@ export default function HomeScreen() {
         contentContainerStyle={[
           styles.container,
           isCompactPhone && styles.containerCompact,
+          isWideScreen && styles.containerWide,
           {
             paddingBottom: Math.max(
               getEffectiveBottomInset(insets.bottom, isWideScreen) + 28,
@@ -257,15 +258,27 @@ export default function HomeScreen() {
           </View>
         </View>
 
-        {/* Frekwencja % Tile — 4 Equal Vertical Stat Boxes + Segmented Bar */}
-        <TouchableOpacity
-          activeOpacity={0.85}
-          onPress={() => router.push('/attendance' as any)}
-          style={[
-            styles.card,
-            styles.attendanceCard,
-            isCompactPhone && styles.attendanceCardCompact,
-          ]}>
+        {/* Top Summary Cards (Frekwencja + Najbliższa lekcja) */}
+        <View style={isWideScreen ? styles.topRowWide : styles.topStack}>
+          {/* Frekwencja % Tile */}
+          <View style={[styles.section, isWideScreen && styles.topColWide]}>
+            {isWideScreen && (
+              <View style={styles.sectionHeader}>
+                <Text style={styles.sectionTitle}>Frekwencja</Text>
+                <TouchableOpacity onPress={() => router.push('/attendance' as any)}>
+                  <Text style={styles.seeAllText}>Szczegóły →</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => router.push('/attendance' as any)}
+              style={[
+                styles.card,
+                styles.attendanceCard,
+                isCompactPhone && styles.attendanceCardCompact,
+                isWideScreen && styles.topCardWide,
+              ]}>
           <View style={styles.attendanceHeaderRow}>
             <View style={styles.attendanceTitleCol}>
               <View style={styles.attendanceLabelRow}>
@@ -423,92 +436,102 @@ export default function HomeScreen() {
             </>
           )}
         </TouchableOpacity>
-
-        {/* Next Lesson Card */}
-        <View style={styles.section}>
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>Najbliższa lekcja</Text>
-            <TouchableOpacity onPress={() => router.push('/timetable' as any)}>
-              <Text style={styles.seeAllText}>Cały plan →</Text>
-            </TouchableOpacity>
           </View>
 
-          {nextLesson ? (
-            <TouchableOpacity
-              activeOpacity={0.85}
-              onPress={() =>
-                router.push({
-                  pathname: '/timetable' as any,
-                  params: {
-                    date:
-                      nextLessonDate ||
-                      toISODate(getInitialSchoolDate(new Date())),
-                    jumpTs: String(Date.now()),
-                  },
-                })
-              }
-              style={[styles.card, styles.lessonCard]}>
-              <View style={styles.lessonTimeCol}>
-                <Text style={styles.lessonHour}>Lekcja {nextLesson.hourNumber}</Text>
-                <Text style={styles.lessonTime}>
-                  {nextLesson.startTime && nextLesson.endTime
-                    ? `${nextLesson.startTime}–${nextLesson.endTime}`
-                    : nextLesson.timeSpan}
-                </Text>
-              </View>
-              <View style={styles.lessonDivider} />
-              <View style={styles.lessonInfoCol}>
-                <View style={styles.lessonTitleRow}>
-                  <Text style={styles.lessonSubject} numberOfLines={1}>
-                    {nextLesson.subject}
+          {/* Next Lesson Card */}
+          <View style={[styles.section, isWideScreen && styles.topColWide]}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Najbliższa lekcja</Text>
+              <TouchableOpacity onPress={() => router.push('/timetable' as any)}>
+                <Text style={styles.seeAllText}>Cały plan →</Text>
+              </TouchableOpacity>
+            </View>
+
+            {nextLesson ? (
+              <TouchableOpacity
+                activeOpacity={0.85}
+                onPress={() =>
+                  router.push({
+                    pathname: '/timetable' as any,
+                    params: {
+                      date:
+                        nextLessonDate ||
+                        toISODate(getInitialSchoolDate(new Date())),
+                      jumpTs: String(Date.now()),
+                    },
+                  })
+                }
+                style={[
+                  styles.card,
+                  styles.lessonCard,
+                  isWideScreen && styles.topCardWide,
+                ]}>
+                <View style={styles.lessonTimeCol}>
+                  <Text style={styles.lessonHour}>Lekcja {nextLesson.hourNumber}</Text>
+                  <Text style={styles.lessonTime}>
+                    {nextLesson.startTime && nextLesson.endTime
+                      ? `${nextLesson.startTime}–${nextLesson.endTime}`
+                      : nextLesson.timeSpan}
                   </Text>
-                  {nextLesson.isSubstitution ? (
-                    <View style={styles.subBadge}>
-                      <Text style={styles.subBadgeText}>Zastępstwo</Text>
-                    </View>
-                  ) : nextLessonPrimaryEvent ? (
-                    <View
-                      style={[
-                        styles.subBadge,
-                        {
-                          backgroundColor: `${getTerminarzColor(nextLessonPrimaryEvent.category)}1F`,
-                          borderColor: `${getTerminarzColor(nextLessonPrimaryEvent.category)}66`,
-                        },
-                      ]}>
-                      <Text
-                        style={[
-                          styles.subBadgeText,
-                          { color: getTerminarzColor(nextLessonPrimaryEvent.category) },
-                        ]}>
-                        {nextLessonPrimaryEvent.shortLabel}
-                      </Text>
-                    </View>
-                  ) : null}
                 </View>
-                <Text style={styles.lessonMeta} numberOfLines={1}>
-                  {nextLesson.classroom ? `s. ${nextLesson.classroom}` : ''}
-                  {nextLesson.classroom && nextLesson.teacher ? ' • ' : ''}
-                  {nextLesson.teacher}
+                <View style={styles.lessonDivider} />
+                <View style={styles.lessonInfoCol}>
+                  <View style={styles.lessonTitleRow}>
+                    <Text style={styles.lessonSubject} numberOfLines={1}>
+                      {nextLesson.subject}
+                    </Text>
+                    {nextLesson.isSubstitution ? (
+                      <View style={styles.subBadge}>
+                        <Text style={styles.subBadgeText}>Zastępstwo</Text>
+                      </View>
+                    ) : nextLessonPrimaryEvent ? (
+                      <View
+                        style={[
+                          styles.subBadge,
+                          {
+                            backgroundColor: `${getTerminarzColor(nextLessonPrimaryEvent.category)}1F`,
+                            borderColor: `${getTerminarzColor(nextLessonPrimaryEvent.category)}66`,
+                          },
+                        ]}>
+                        <Text
+                          style={[
+                            styles.subBadgeText,
+                            { color: getTerminarzColor(nextLessonPrimaryEvent.category) },
+                          ]}>
+                          {nextLessonPrimaryEvent.shortLabel}
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
+                  <Text style={styles.lessonMeta} numberOfLines={1}>
+                    {nextLesson.classroom ? `s. ${nextLesson.classroom}` : ''}
+                    {nextLesson.classroom && nextLesson.teacher ? ' • ' : ''}
+                    {nextLesson.teacher}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity
+                activeOpacity={0.85}
+                onPress={() => router.push('/timetable' as any)}
+                style={[
+                  styles.card,
+                  styles.emptyCard,
+                  isWideScreen && styles.topCardWide,
+                ]}>
+                <Ionicons
+                  name="calendar-outline"
+                  size={22}
+                  color="#64748b"
+                  style={{ marginBottom: 4 }}
+                />
+                <Text style={styles.emptyText}>Brak nadchodzących lekcji</Text>
+                <Text style={{ color: '#64748b', fontSize: 12, marginTop: 2 }}>
+                  Dotknij, aby otworzyć pełny plan lekcji.
                 </Text>
-              </View>
-            </TouchableOpacity>
-          ) : (
-            <TouchableOpacity
-              activeOpacity={0.85}
-              onPress={() => router.push('/timetable' as any)}
-              style={[styles.card, styles.emptyCard]}>
-              <Ionicons
-                name="calendar-outline"
-                size={22}
-                color="#64748b"
-                style={{ marginBottom: 4 }}
-              />
-              <Text style={styles.emptyText}>Brak nadchodzących lekcji</Text>
-              <Text style={{ color: '#64748b', fontSize: 12, marginTop: 2 }}>
-                Dotknij, aby otworzyć pełny plan lekcji.
-              </Text>
-            </TouchableOpacity>
-          )}
+              </TouchableOpacity>
+            )}
+          </View>
         </View>
 
         {/* Ostatnia aktywność Section */}
@@ -588,8 +611,30 @@ const styles = StyleSheet.create({
     paddingBottom: 40,
     gap: 18,
   },
+  containerWide: {
+    maxWidth: 920,
+    width: '100%',
+    alignSelf: 'center',
+  },
   containerCompact: {
     paddingHorizontal: 15,
+  },
+  topStack: {
+    gap: 18,
+  },
+  topRowWide: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: 14,
+  },
+  topColWide: {
+    flex: 1,
+    minWidth: 0,
+    gap: 10,
+  },
+  topCardWide: {
+    flex: 1,
+    justifyContent: 'center',
   },
   header: {
     flexDirection: 'row',

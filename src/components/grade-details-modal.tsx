@@ -82,6 +82,7 @@ function getCardShellPalette(
 
 const RAIL_VERTICAL_PADDING = 18;
 const REEL_PAGE_GAP = 14;
+const MIN_GRADE_DOT_STEP = 30;
 
 const GradeCardContent: React.FC<{
   grade: Grade;
@@ -349,6 +350,7 @@ const GradeDetailsSheetContent: React.FC<{
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const isCompactPhone = windowWidth < 480;
+  const isWideScreen = windowWidth >= 600;
 
   const [overlayHeight, setOverlayHeight] = useState<number>(0);
   const [headerChromeHeight, setHeaderChromeHeight] = useState<number>(84);
@@ -574,9 +576,18 @@ const GradeDetailsSheetContent: React.FC<{
     0
   );
   const naturalMax = lockedNaturalMax ?? (observedMax > 0 ? observedMax : 270);
+  const minStageForDots =
+    grades.length > 1
+      ? RAIL_VERTICAL_PADDING * 2 + (grades.length - 1) * MIN_GRADE_DOT_STEP
+      : 180;
+  const maxCappedStageHeight = Math.min(
+    maxAvailableStageHeight,
+    Math.max(Math.round(pageHeight * 0.55), 260),
+    440
+  );
   const effectiveStageHeight = Math.min(
-    Math.max(naturalMax, 180),
-    maxAvailableStageHeight
+    Math.max(naturalMax, minStageForDots, 180),
+    maxCappedStageHeight
   );
   const isMeasuredReady =
     lockedNaturalMax !== null ||
@@ -656,6 +667,7 @@ const GradeDetailsSheetContent: React.FC<{
       <Animated.View
         style={[
           styles.sheetContainer,
+          isWideScreen && styles.sheetContainerWide,
           {
             maxHeight: maxSheetHeight,
             opacity: isMeasuredReady ? 1 : 0,
@@ -1152,6 +1164,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#1e293b',
     paddingTop: 6,
+  },
+  sheetContainerWide: {
+    maxWidth: 560,
+    width: '100%',
+    alignSelf: 'center',
   },
   dragHandleContainer: {
     alignItems: 'center',

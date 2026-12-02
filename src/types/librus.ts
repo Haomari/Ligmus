@@ -84,6 +84,13 @@ export interface TimetableLesson {
     subject?: string;
     teacher?: string;
     classroom?: string;
+    classGroup?: string;
+  };
+  substitutionMeta?: {
+    classGroupFrom?: string;
+    classGroupTo?: string;
+    addedAt?: string;
+    rawNote?: string;
   };
   topic?: string;
   note?: string;

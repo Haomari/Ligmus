@@ -76,7 +76,7 @@ export const DayBar: React.FC<DayBarProps> = ({
         </Text>
       </Pressable>
 
-      <View style={[styles.pillBar, isWideScreen && styles.pillBarWide]}>
+      <View style={styles.pillBar}>
         <Pressable
           onPress={onPrevWeek}
           hitSlop={8}
@@ -204,6 +204,8 @@ const styles = StyleSheet.create({
     color: '#93c5fd',
   },
   pillBar: {
+    width: '100%',
+    maxWidth: 560,
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: 'rgba(15, 23, 42, 0.95)',
@@ -217,10 +219,6 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.35,
     shadowRadius: 12,
     elevation: 8,
-  },
-  pillBarWide: {
-    width: '100%',
-    maxWidth: 560,
   },
   arrowBtn: {
     width: 34,
@@ -240,15 +238,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 4,
+    gap: 5,
   },
   dayPill: {
     flex: 1,
-    height: 44,
+    height: 48,
+    paddingBottom: 5,
     borderRadius: 13,
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
+    overflow: 'hidden',
   },
   dayPillActive: {
     backgroundColor: '#3b82f6',
@@ -269,11 +269,11 @@ const styles = StyleSheet.create({
   },
   todayDot: {
     position: 'absolute',
-    bottom: 3,
-    width: 4,
-    height: 4,
+    bottom: 4,
+    width: 14,
+    height: 2.5,
     borderRadius: 2,
-    backgroundColor: '#3b82f6',
+    backgroundColor: '#38bdf8',
   },
   todayDotActive: {
     backgroundColor: '#ffffff',

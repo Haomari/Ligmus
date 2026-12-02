@@ -31,6 +31,7 @@ export const LessonCard: React.FC<LessonCardProps> = ({
   const isFreeDay = !isStandalone && Boolean(lesson.isFreeDay);
   const isCancelled = !isStandalone && Boolean(lesson.isCancelled || isFreeDay);
   const isSubstitution = !isStandalone && !isCancelled && Boolean(lesson.isSubstitution);
+  const isMultiColumn = columnCount > 1;
 
   // Odwołane and Zastępstwo take top priority over Terminarz test outlines/badges
   const primaryEvent =
@@ -51,15 +52,15 @@ export const LessonCard: React.FC<LessonCardProps> = ({
     isStandalone && eventColor ? eventColor : getSubjectColor(lesson.subject);
 
   const changeTagLabel = isFreeDay
-    ? 'Dzień wolny'
+    ? isMultiColumn ? 'Wolne' : 'Dzień wolny'
     : isCancelled
       ? 'Odwołane'
       : isSubstitution
         ? lesson.changeType === 'room'
-          ? 'Zmiana sali'
+          ? isMultiColumn ? 'Sala' : 'Zmiana sali'
           : lesson.changeType === 'moved'
-            ? 'Przesunięto'
-            : 'Zastępstwo'
+            ? isMultiColumn ? 'Przesun.' : 'Przesunięto'
+            : isMultiColumn ? 'Zast.' : 'Zastępstwo'
         : null;
 
   const outlineColor = isCancelled
@@ -74,9 +75,11 @@ export const LessonCard: React.FC<LessonCardProps> = ({
 
   const autoFrom = primaryEvent?.autoAdjustedFromLesson;
   const eventBadgeLabel = primaryEvent
-    ? `${primaryEvent.shortLabel}${
-        autoFrom !== undefined ? ` · z lek. ${autoFrom}` : ''
-      }${extraEventsCount > 0 ? ` +${extraEventsCount}` : ''}`
+    ? isMultiColumn
+      ? `${primaryEvent.shortLabel}${extraEventsCount > 0 ? ` +${extraEventsCount}` : ''}`
+      : `${primaryEvent.shortLabel}${
+          autoFrom !== undefined ? ` · z lek. ${autoFrom}` : ''
+        }${extraEventsCount > 0 ? ` +${extraEventsCount}` : ''}`
     : '';
 
   const horizontalPositionStyle =
@@ -93,6 +96,24 @@ export const LessonCard: React.FC<LessonCardProps> = ({
   const cleanClassroom = lesson.classroom
     ? lesson.classroom.replace(/\s+/g, ' ').trim()
     : '';
+  const cleanTeacher = lesson.teacher
+    ? lesson.teacher.replace(/\s+/g, ' ').trim()
+    : '';
+  const roomBadgeText = cleanClassroom
+    ? /^[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż]{4,}(?:\s|$)/.test(
+        cleanClassroom.replace(/^(?:s\.|sala)\s+/i, '')
+      )
+      ? cleanClassroom.replace(/^(?:s\.|sala)\s+/i, '')
+      : `s. ${cleanClassroom.replace(/^(?:s\.|sala)\s+/i, '')}`
+    : '';
+
+  const renderedHeight = Math.max(height - 2, 66);
+  const isShortCard = renderedHeight < 72;
+  const isLongCard = renderedHeight >= 102;
+  const showExtendedDetail = renderedHeight >= 108;
+  const extendedDetailText = isStandalone
+    ? (lesson.note || cleanTeacher).trim()
+    : (cleanTeacher || lesson.note || '').trim();
 
   return (
     <Pressable
@@ -103,7 +124,7 @@ export const LessonCard: React.FC<LessonCardProps> = ({
         styles.card,
         {
           top,
-          height: Math.max(height - 2, 54),
+          height: renderedHeight,
           borderColor: outlineColor,
           borderWidth:
             isCancelled || isSubstitution || hasGradedAssessmentOutline
@@ -125,96 +146,120 @@ export const LessonCard: React.FC<LessonCardProps> = ({
         ]}
       />
 
-      <View style={styles.content}>
-        <View style={styles.topRow}>
-          <View style={styles.titleRow}>
-            <View
-              style={[
-                styles.hourBadge,
-                !isCancelled && {
-                  backgroundColor: `${subjectColor}22`,
-                  borderColor: `${subjectColor}55`,
-                  borderWidth: 1,
-                },
-              ]}>
-              <Text
+      <View
+        style={[
+          styles.content,
+          isShortCard && styles.contentShort,
+          isLongCard && styles.contentLong,
+        ]}>
+        <View style={styles.topBlock}>
+          <View style={styles.topRow}>
+            <View style={[styles.titleRow, isMultiColumn && styles.titleRowMultiColumn]}>
+              <View
                 style={[
-                  styles.hourBadgeText,
-                  !isCancelled && { color: subjectColor },
+                  styles.hourBadge,
+                  isMultiColumn && styles.hourBadgeMultiColumn,
+                  !isCancelled && {
+                    backgroundColor: `${subjectColor}22`,
+                    borderColor: `${subjectColor}55`,
+                    borderWidth: 1,
+                  },
                 ]}>
-                {standaloneHasNoLessonNumber ? '•' : lesson.hourNumber}
+                <Text
+                  style={[
+                    styles.hourBadgeText,
+                    isMultiColumn && styles.hourBadgeTextMultiColumn,
+                    !isCancelled && { color: subjectColor },
+                  ]}>
+                  {standaloneHasNoLessonNumber ? '•' : lesson.hourNumber}
+                </Text>
+              </View>
+              <Text
+                numberOfLines={1}
+                style={[
+                  styles.subject,
+                  isMultiColumn && styles.subjectMultiColumn,
+                  isStandalone && styles.subjectStandalone,
+                  isCancelled && styles.subjectCancelled,
+                ]}>
+                {lesson.subject}
               </Text>
             </View>
-            <Text
-              numberOfLines={1}
-              style={[
-                styles.subject,
-                isStandalone && styles.subjectStandalone,
-                isCancelled && styles.subjectCancelled,
-              ]}>
-              {lesson.subject}
-            </Text>
+
+            <View style={[styles.rightBadges, isMultiColumn && styles.rightBadgesMultiColumn]}>
+              {changeTagLabel ? (
+                <View
+                  style={[
+                    styles.changeTag,
+                    isMultiColumn && styles.changeTagMultiColumn,
+                    isCancelled ? styles.changeTagCancelled : styles.changeTagSubstitution,
+                  ]}>
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      styles.changeTagText,
+                      isMultiColumn && styles.changeTagTextMultiColumn,
+                      isCancelled
+                        ? styles.changeTagTextCancelled
+                        : styles.changeTagTextSubstitution,
+                    ]}>
+                    {changeTagLabel}
+                  </Text>
+                </View>
+              ) : primaryEvent && eventColor ? (
+                <View
+                  style={[
+                    styles.changeTag,
+                    isMultiColumn && styles.changeTagMultiColumn,
+                    hasGradedAssessmentOutline || isStandalone
+                      ? {
+                          backgroundColor: `${eventColor}1F`,
+                          borderColor: `${eventColor}66`,
+                        }
+                      : styles.subtleOtherTag,
+                  ]}>
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      styles.changeTagText,
+                      isMultiColumn && styles.changeTagTextMultiColumn,
+                      {
+                        color:
+                          hasGradedAssessmentOutline || isStandalone
+                            ? eventColor
+                            : '#cbd5e1',
+                      },
+                    ]}>
+                    {eventBadgeLabel}
+                  </Text>
+                </View>
+              ) : null}
+              {!isStandalone && (
+                <AttendanceIcon attendance={lesson.attendance} size="sm" />
+              )}
+            </View>
           </View>
 
-          <View style={styles.rightBadges}>
-            {changeTagLabel ? (
-              <View
-                style={[
-                  styles.changeTag,
-                  isCancelled ? styles.changeTagCancelled : styles.changeTagSubstitution,
-                ]}>
-                <Text
-                  style={[
-                    styles.changeTagText,
-                    isCancelled
-                      ? styles.changeTagTextCancelled
-                      : styles.changeTagTextSubstitution,
-                  ]}>
-                  {changeTagLabel}
-                </Text>
-              </View>
-            ) : primaryEvent && eventColor ? (
-              <View
-                style={[
-                  styles.changeTag,
-                  hasGradedAssessmentOutline || isStandalone
-                    ? {
-                        backgroundColor: `${eventColor}1F`,
-                        borderColor: `${eventColor}66`,
-                      }
-                    : styles.subtleOtherTag,
-                ]}>
-                <Text
-                  style={[
-                    styles.changeTagText,
-                    {
-                      color:
-                        hasGradedAssessmentOutline || isStandalone
-                          ? eventColor
-                          : '#cbd5e1',
-                    },
-                  ]}>
-                  {eventBadgeLabel}
-                </Text>
-              </View>
-            ) : null}
-            {!isStandalone && (
-              <AttendanceIcon attendance={lesson.attendance} size="sm" />
-            )}
-          </View>
+          {showExtendedDetail && extendedDetailText ? (
+            <Text
+              numberOfLines={renderedHeight >= 145 ? 2 : 1}
+              style={styles.extendedMetaText}>
+              {extendedDetailText}
+            </Text>
+          ) : null}
         </View>
 
-        <View style={styles.bottomRow}>
+        <View style={[styles.bottomRow, isShortCard && styles.bottomRowShort]}>
           <Text numberOfLines={1} style={styles.metaText}>
             {lesson.startTime}–{lesson.endTime}
-            {!cleanClassroom && isStandalone && lesson.note
+            {!cleanClassroom && !showExtendedDetail && isStandalone && lesson.note
               ? `  ·  ${lesson.note}`
               : ''}
           </Text>
-          {cleanClassroom ? (
-            <View style={styles.roomPill}>
+          {roomBadgeText ? (
+            <View style={[styles.roomPill, isShortCard && styles.roomPillShort]}>
               <Text numberOfLines={1} style={styles.roomPillText}>
-                s. {cleanClassroom}
+                {roomBadgeText}
               </Text>
             </View>
           ) : null}
@@ -270,6 +315,18 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     justifyContent: 'space-between',
   },
+  contentShort: {
+    paddingVertical: 4,
+    justifyContent: 'center',
+    gap: 3,
+  },
+  contentLong: {
+    paddingVertical: 8,
+    justifyContent: 'space-between',
+  },
+  topBlock: {
+    gap: 4,
+  },
   topRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -282,6 +339,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 7,
   },
+  titleRowMultiColumn: {
+    gap: 4,
+  },
   hourBadge: {
     minWidth: 20,
     height: 20,
@@ -291,16 +351,28 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 4,
   },
+  hourBadgeMultiColumn: {
+    minWidth: 17,
+    height: 17,
+    paddingHorizontal: 2,
+    borderRadius: 5,
+  },
   hourBadgeText: {
     color: '#94a3b8',
     fontSize: 11,
     fontWeight: '800',
+  },
+  hourBadgeTextMultiColumn: {
+    fontSize: 9.5,
   },
   subject: {
     flex: 1,
     color: '#f8fafc',
     fontSize: 14,
     fontWeight: '700',
+  },
+  subjectMultiColumn: {
+    fontSize: 12.5,
   },
   subjectStandalone: {
     color: '#cbd5e1',
@@ -315,11 +387,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 5,
   },
+  rightBadgesMultiColumn: {
+    gap: 3,
+    flexShrink: 1,
+    maxWidth: '52%',
+  },
   changeTag: {
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 6,
     borderWidth: 1,
+  },
+  changeTagMultiColumn: {
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+    borderRadius: 5,
   },
   changeTagCancelled: {
     backgroundColor: 'rgba(239, 68, 68, 0.16)',
@@ -338,6 +420,10 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: 0.2,
   },
+  changeTagTextMultiColumn: {
+    fontSize: 9,
+    letterSpacing: 0.1,
+  },
   changeTagTextCancelled: {
     color: '#f87171',
     textTransform: 'uppercase',
@@ -353,11 +439,21 @@ const styles = StyleSheet.create({
     gap: 8,
     marginTop: 2,
   },
+  bottomRowShort: {
+    marginTop: 0,
+  },
   metaText: {
     flex: 1,
     color: '#94a3b8',
     fontSize: 12,
     fontWeight: '500',
+  },
+  extendedMetaText: {
+    color: '#94a3b8',
+    fontSize: 12,
+    fontWeight: '500',
+    lineHeight: 16,
+    paddingLeft: 27,
   },
   roomPill: {
     flexShrink: 0,
@@ -367,6 +463,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 6,
+  },
+  roomPillShort: {
+    paddingVertical: 1,
+    paddingHorizontal: 6,
   },
   roomPillText: {
     color: '#e2e8f0',

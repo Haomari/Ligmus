@@ -150,6 +150,59 @@ const LessonCardContent: React.FC<LessonCardContentProps> = React.memo(
       ? lesson.teacher.replace(/\s+/g, ' ').trim()
       : '';
 
+    const formatRoomDisplay = (room: string): string => {
+      const trimmed = room.replace(/^(?:s\.|sala)\s+/i, '').trim();
+      if (!trimmed) return '';
+      // Named rooms like "Biblioteka", "Aula", "Sala gimnastyczna" look cleaner without "s." prefix
+      if (/^[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż]{4,}(?:\s|$)/.test(trimmed)) {
+        return trimmed;
+      }
+      return `s. ${trimmed}`;
+    };
+
+    const normDiff = (v?: string) => (v || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    const stripZTag = (v?: string) =>
+      (v || '').replace(/^\s*\[Z\]\s*/i, '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+    const substitutionDiffRows: { label: string; from?: string; to?: string }[] = [];
+    if (!isCancelled && (lesson.original || lesson.substitutionMeta)) {
+      const origSubj = lesson.original?.subject?.trim();
+      if (origSubj && normDiff(origSubj) !== normDiff(lesson.subject)) {
+        substitutionDiffRows.push({
+          label: 'Przedmiot',
+          from: origSubj,
+          to: lesson.subject,
+        });
+      }
+      const origTeacher = lesson.original?.teacher?.trim();
+      if (origTeacher && normDiff(origTeacher) !== normDiff(cleanTeacher)) {
+        substitutionDiffRows.push({
+          label: 'Nauczyciel',
+          from: origTeacher,
+          to: cleanTeacher || undefined,
+        });
+      }
+      const origRoom = lesson.original?.classroom?.trim();
+      if (origRoom && normDiff(origRoom) !== normDiff(cleanClassroom)) {
+        substitutionDiffRows.push({
+          label: 'Sala',
+          from: origRoom,
+          to: cleanClassroom || undefined,
+        });
+      }
+      const classFrom = (
+        lesson.substitutionMeta?.classGroupFrom || lesson.original?.classGroup || ''
+      ).trim();
+      const classTo = (lesson.substitutionMeta?.classGroupTo || '').trim();
+      if (classFrom && classTo && stripZTag(classFrom) !== stripZTag(classTo)) {
+        substitutionDiffRows.push({
+          label: 'Klasa',
+          from: classFrom,
+          to: classTo,
+        });
+      }
+    }
+
     const changeBannerTitle = isFreeDay
       ? 'Dzień wolny szkoły'
       : isCancelled
@@ -159,6 +212,14 @@ const LessonCardContent: React.FC<LessonCardContentProps> = React.memo(
           : lesson.changeType === 'moved'
             ? 'Przesunięcie lekcji'
             : 'Zastępstwo';
+
+    const fallbackChangeNote = (() => {
+      const candidate = (lesson.substitutionMeta?.rawNote || lesson.note || '').trim();
+      if (!candidate) return '';
+      if (normDiff(candidate) === normDiff(changeBannerTitle)) return '';
+      if (!isCancelled && /^zast[ęe]pstwo$/i.test(candidate)) return '';
+      return candidate;
+    })();
 
     return (
       <View
@@ -236,26 +297,67 @@ const LessonCardContent: React.FC<LessonCardContentProps> = React.memo(
               </Text>
             </View>
 
-            {lesson.original ? (
+            {substitutionDiffRows.length > 0 ? (
+              <View style={styles.diffRowsList}>
+                {substitutionDiffRows.map((row, idx) => (
+                  <View
+                    key={row.label}
+                    style={[
+                      styles.diffRowItem,
+                      idx > 0 && styles.diffRowItemBorder,
+                    ]}>
+                    <Text style={styles.diffRowLabel}>{row.label}</Text>
+                    {row.from ? (
+                      <Text style={styles.wasText}>{row.from}</Text>
+                    ) : null}
+                    {row.to ? (
+                      <View style={styles.diffNewRow}>
+                        {row.from ? (
+                          <Ionicons
+                            name="arrow-forward"
+                            size={12}
+                            color="#fbbf24"
+                            style={styles.diffDownIcon}
+                          />
+                        ) : null}
+                        <Text style={styles.nowText}>{row.to}</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                ))}
+                {lesson.substitutionMeta?.rawNote ? (
+                  <Text style={styles.changeNoteText}>
+                    {lesson.substitutionMeta.rawNote}
+                  </Text>
+                ) : null}
+                {lesson.substitutionMeta?.addedAt ? (
+                  <Text style={styles.changeAddedAtText}>
+                    Dodano: {lesson.substitutionMeta.addedAt}
+                  </Text>
+                ) : null}
+              </View>
+            ) : isCancelled && lesson.original ? (
               <View style={styles.wasNowContainer}>
                 <Text style={styles.wasText}>
                   Było: {lesson.original.subject || lesson.subject}
                   {lesson.original.teacher ? ` · ${lesson.original.teacher}` : ''}
                   {lesson.original.classroom
-                    ? ` · s. ${lesson.original.classroom}`
+                    ? ` · ${formatRoomDisplay(lesson.original.classroom)}`
                     : ''}
                 </Text>
-                {!isCancelled && (
-                  <Text style={styles.nowText}>
-                    Teraz: {lesson.subject}
-                    {cleanTeacher ? ` · ${cleanTeacher}` : ''}
-                    {cleanClassroom ? ` · s. ${cleanClassroom}` : ''}
-                  </Text>
-                )}
               </View>
-            ) : lesson.note ? (
-              <Text style={styles.changeNoteText}>{lesson.note}</Text>
-            ) : null}
+            ) : (
+              <>
+                {fallbackChangeNote ? (
+                  <Text style={styles.changeNoteText}>{fallbackChangeNote}</Text>
+                ) : null}
+                {lesson.substitutionMeta?.addedAt ? (
+                  <Text style={styles.changeAddedAtText}>
+                    Dodano: {lesson.substitutionMeta.addedAt}
+                  </Text>
+                ) : null}
+              </>
+            )}
           </View>
         )}
 
@@ -407,7 +509,7 @@ const LessonCardContent: React.FC<LessonCardContentProps> = React.memo(
                   compact && styles.infoValueCompact,
                 ]}
                 numberOfLines={1}>
-                {cleanClassroom ? `s. ${cleanClassroom}` : 'Brak danych'}
+                {cleanClassroom ? formatRoomDisplay(cleanClassroom) : 'Brak danych'}
               </Text>
             </View>
 
@@ -525,6 +627,7 @@ const LessonDetailsSheetContent: React.FC<{
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const isCompactPhone = windowWidth < 480;
+  const isWideScreen = windowWidth >= 600;
   const { hideTerminarzSingleEvent, hideTerminarzRule } = useLibrus();
 
   const [overlayHeight, setOverlayHeight] = useState<number>(0);
@@ -660,7 +763,6 @@ const LessonDetailsSheetContent: React.FC<{
     if (w <= 0) return;
     if (stageWidthRef.current > 0 && Math.abs(stageWidthRef.current - w) > 2) {
       stageWidthRef.current = w;
-      setMeasuredHeights({});
       setLockedNaturalMax(null);
     } else if (stageWidthRef.current === 0) {
       stageWidthRef.current = w;
@@ -676,7 +778,9 @@ const LessonDetailsSheetContent: React.FC<{
         const next = { ...prev, [index]: roundedH };
         if (Object.keys(next).length >= lessons.length) {
           const maxH = Object.values(next).reduce((m, v) => Math.max(m, v), 0);
-          setLockedNaturalMax((curr) => (curr === null ? maxH : curr));
+          setLockedNaturalMax((curr) =>
+            curr === null ? maxH : Math.max(curr, maxH)
+          );
         }
         return next;
       });
@@ -779,14 +883,19 @@ const LessonDetailsSheetContent: React.FC<{
   const standaloneNoHourNum =
     isStandalone && primaryActiveEv && primaryActiveEv.lessonNumber < 0;
 
+  const sheetTopPad = isWideScreen ? 16 : 6;
   const bodyTopPad = isCompactPhone ? 10 : 14;
-  const bottomPad = Math.max(insets.bottom + (isCompactPhone ? 14 : 18), 20);
+  const bottomPad = isWideScreen
+    ? 18
+    : Math.max(insets.bottom + (isCompactPhone ? 14 : 18), 20);
   const maxSheetHeight = Math.max(
-    pageHeight - Math.max(insets.top, 12) - 16,
+    isWideScreen
+      ? pageHeight - 48
+      : pageHeight - Math.max(insets.top, 12) - 16,
     280
   );
   const maxAvailableStageHeight = Math.max(
-    maxSheetHeight - 6 - headerChromeHeight - bodyTopPad - bottomPad,
+    maxSheetHeight - sheetTopPad - headerChromeHeight - bodyTopPad - bottomPad - 4,
     175
   );
 
@@ -867,7 +976,9 @@ const LessonDetailsSheetContent: React.FC<{
   const activeCardNeedsScroll = activeCardNaturalH > effectiveStageHeight + 4;
 
   return (
-    <View style={styles.overlay} onLayout={handleOverlayLayout}>
+    <View
+      style={[styles.overlay, isWideScreen && styles.overlayWide]}
+      onLayout={handleOverlayLayout}>
       <TouchableOpacity
         style={styles.backdrop}
         activeOpacity={1}
@@ -877,6 +988,7 @@ const LessonDetailsSheetContent: React.FC<{
       <Animated.View
         style={[
           styles.sheetContainer,
+          isWideScreen && styles.sheetContainerWide,
           {
             maxHeight: maxSheetHeight,
             opacity: isMeasuredReady ? 1 : 0,
@@ -893,46 +1005,48 @@ const LessonDetailsSheetContent: React.FC<{
               );
             }
           }}>
-          {/* Top Centered Drag Handle Zone — Swipe Down Here to Close */}
-          <View
-            style={styles.dragHandleContainer}
-            onTouchStart={(e) => {
-              handleStartYRef.current = e.nativeEvent.pageY;
-            }}
-            onMoveShouldSetResponderCapture={(e) =>
-              e.nativeEvent.pageY - handleStartYRef.current > 5
-            }
-            onResponderMove={(e) => {
-              const dy = e.nativeEvent.pageY - handleStartYRef.current;
-              if (dy > 0) {
-                sheetTranslateY.setValue(dy);
+          {/* Top Centered Drag Handle Zone — Swipe Down Here to Close (phones) */}
+          {!isWideScreen && (
+            <View
+              style={styles.dragHandleContainer}
+              onTouchStart={(e) => {
+                handleStartYRef.current = e.nativeEvent.pageY;
+              }}
+              onMoveShouldSetResponderCapture={(e) =>
+                e.nativeEvent.pageY - handleStartYRef.current > 5
               }
-            }}
-            onResponderRelease={(e) => {
-              const dy = e.nativeEvent.pageY - handleStartYRef.current;
-              if (dy > 70) {
-                dismissSheet();
-              } else {
+              onResponderMove={(e) => {
+                const dy = e.nativeEvent.pageY - handleStartYRef.current;
+                if (dy > 0) {
+                  sheetTranslateY.setValue(dy);
+                }
+              }}
+              onResponderRelease={(e) => {
+                const dy = e.nativeEvent.pageY - handleStartYRef.current;
+                if (dy > 70) {
+                  dismissSheet();
+                } else {
+                  Animated.spring(sheetTranslateY, {
+                    toValue: 0,
+                    bounciness: 4,
+                    useNativeDriver: true,
+                  }).start();
+                }
+              }}
+              onResponderTerminate={() => {
                 Animated.spring(sheetTranslateY, {
                   toValue: 0,
-                  bounciness: 4,
                   useNativeDriver: true,
                 }).start();
-              }
-            }}
-            onResponderTerminate={() => {
-              Animated.spring(sheetTranslateY, {
-                toValue: 0,
-                useNativeDriver: true,
-              }).start();
-            }}>
-            <TouchableOpacity
-              activeOpacity={0.7}
-              onPress={dismissSheet}
-              hitSlop={{ top: 10, bottom: 10, left: 32, right: 32 }}>
-              <View style={styles.dragHandle} />
-            </TouchableOpacity>
-          </View>
+              }}>
+              <TouchableOpacity
+                activeOpacity={0.7}
+                onPress={dismissSheet}
+                hitSlop={{ top: 10, bottom: 10, left: 32, right: 32 }}>
+                <View style={styles.dragHandle} />
+              </TouchableOpacity>
+            </View>
+          )}
 
           {/* Header */}
           <View
@@ -1386,6 +1500,11 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
     backgroundColor: 'rgba(0, 0, 0, 0.75)',
   },
+  overlayWide: {
+    justifyContent: 'center',
+    paddingHorizontal: 20,
+    paddingVertical: 24,
+  },
   backdrop: {
     ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(0, 0, 0, 0.75)',
@@ -1398,6 +1517,13 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#1e293b',
     paddingTop: 6,
+  },
+  sheetContainerWide: {
+    maxWidth: 440,
+    width: '100%',
+    alignSelf: 'center',
+    borderRadius: 26,
+    paddingTop: 16,
   },
   dragHandleContainer: {
     alignItems: 'center',
@@ -1571,15 +1697,51 @@ const styles = StyleSheet.create({
   wasNowContainer: {
     gap: 3,
   },
+  diffRowsList: {
+    gap: 8,
+    marginTop: 4,
+  },
+  diffRowItem: {
+    gap: 3,
+  },
+  diffRowItemBorder: {
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(245, 158, 11, 0.16)',
+    paddingTop: 7,
+  },
+  diffRowLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#cbd5e1',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  diffNewRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 5,
+  },
+  diffDownIcon: {
+    marginTop: 2.5,
+    flexShrink: 0,
+  },
   wasText: {
     fontSize: 12,
+    lineHeight: 16,
     color: '#94a3b8',
     textDecorationLine: 'line-through',
   },
   nowText: {
-    fontSize: 13,
+    flex: 1,
+    fontSize: 13.5,
+    lineHeight: 18,
     fontWeight: '700',
     color: '#f8fafc',
+  },
+  changeAddedAtText: {
+    fontSize: 11,
+    color: '#94a3b8',
+    marginTop: 2,
   },
   changeNoteText: {
     fontSize: 12,

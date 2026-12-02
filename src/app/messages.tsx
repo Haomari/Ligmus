@@ -54,6 +54,7 @@ export default function MessagesScreen() {
   const insets = useSafeAreaInsets();
   const { width: windowWidth } = useWindowDimensions();
   const isWideScreen = windowWidth >= WIDE_LAYOUT_BREAKPOINT;
+  const isCompactPhone = windowWidth < 380;
   const listBottomPadding = Math.max(
     getEffectiveBottomInset(insets.bottom, isWideScreen) + 28,
     40
@@ -356,138 +357,152 @@ export default function MessagesScreen() {
     <SafeAreaView style={styles.safeArea} edges={['top']}>
       {/* Header */}
       <View style={styles.header}>
-        <View style={styles.headerTopRow}>
-          <Text style={styles.headerTitle} numberOfLines={1}>
-            Skrzynka
-          </Text>
+        <View style={[styles.headerContent, isWideScreen && styles.wideContainer]}>
+          <View style={[styles.headerTopRow, isCompactPhone && styles.headerTopRowCompact]}>
+            <Text
+              style={[styles.headerTitle, isCompactPhone && styles.headerTitleCompact]}
+              numberOfLines={1}>
+              Skrzynka
+            </Text>
 
-          <View style={styles.headerActions}>
-            {tab === 'inbox' && unreadMessagesCount > 0 && (
+            <View style={[styles.headerActions, isCompactPhone && styles.headerActionsCompact]}>
+              {tab === 'inbox' && unreadMessagesCount > 0 && (
+                <TouchableOpacity
+                  activeOpacity={0.85}
+                  onPress={markAllMessagesReadLocal}
+                  style={[styles.markAllReadInboxBtn, isCompactPhone && styles.actionBtnCompact]}>
+                  <Ionicons name="checkmark-done-outline" size={isCompactPhone ? 16 : 18} color="#38bdf8" />
+                </TouchableOpacity>
+              )}
+
+              {tab === 'announcements' && unreadAnnouncementsCount > 0 && (
+                <TouchableOpacity
+                  activeOpacity={0.85}
+                  onPress={markAllAnnouncementsReadLocal}
+                  style={[styles.markAllReadBtn, isCompactPhone && styles.actionBtnCompact]}>
+                  <Ionicons name="checkmark-done-outline" size={isCompactPhone ? 16 : 18} color="#818cf8" />
+                </TouchableOpacity>
+              )}
+
               <TouchableOpacity
                 activeOpacity={0.85}
-                onPress={markAllMessagesReadLocal}
-                style={styles.markAllReadInboxBtn}>
-                <Ionicons name="checkmark-done-outline" size={18} color="#38bdf8" />
+                onPress={openExcuseGenerator}
+                style={[styles.excuseBtn, isCompactPhone && styles.excuseBtnCompact]}>
+                <Ionicons name="sparkles" size={isCompactPhone ? 16 : 18} color="#34d399" />
+                {pendingExcuseDaysCount > 0 && (
+                  <View style={[styles.excuseCountBadge, isCompactPhone && styles.excuseCountBadgeCompact]}>
+                    <Text style={[styles.excuseCountText, isCompactPhone && styles.excuseCountTextCompact]}>
+                      {pendingExcuseDaysCount}
+                    </Text>
+                  </View>
+                )}
               </TouchableOpacity>
-            )}
 
-            {tab === 'announcements' && unreadAnnouncementsCount > 0 && (
               <TouchableOpacity
                 activeOpacity={0.85}
-                onPress={markAllAnnouncementsReadLocal}
-                style={styles.markAllReadBtn}>
-                <Ionicons name="checkmark-done-outline" size={18} color="#818cf8" />
+                onPress={openStandardCompose}
+                style={[styles.newMsgBtn, isCompactPhone && styles.newMsgBtnCompact]}>
+                <Ionicons name="create-outline" size={isCompactPhone ? 19 : 22} color="#ffffff" />
               </TouchableOpacity>
-            )}
+            </View>
+          </View>
 
+          {/* 3-Tab Switcher (Odebrane | Wysłane | Ogłoszenia) */}
+          <View style={[styles.folderBar, isCompactPhone && styles.folderBarCompact]}>
             <TouchableOpacity
               activeOpacity={0.85}
-              onPress={openExcuseGenerator}
-              style={styles.excuseBtn}>
-              <Ionicons name="sparkles" size={18} color="#34d399" />
-              {pendingExcuseDaysCount > 0 && (
-                <View style={styles.excuseCountBadge}>
-                  <Text style={styles.excuseCountText}>
-                    {pendingExcuseDaysCount}
-                  </Text>
+              onPress={() => setTab('inbox')}
+              style={[
+                styles.folderTab,
+                isCompactPhone && styles.folderTabCompact,
+                tab === 'inbox' && styles.folderTabActive,
+              ]}>
+              <Text
+                numberOfLines={1}
+                style={[
+                  styles.folderTabText,
+                  isCompactPhone && styles.folderTabTextCompact,
+                  tab === 'inbox' && styles.folderTabTextActive,
+                ]}>
+                Odebrane
+              </Text>
+              {unreadMessagesCount > 0 && (
+                <View style={[styles.unreadPill, isCompactPhone && styles.unreadPillCompact]}>
+                  <Text style={styles.unreadPillText}>{unreadMessagesCount}</Text>
                 </View>
               )}
             </TouchableOpacity>
 
             <TouchableOpacity
               activeOpacity={0.85}
-              onPress={openStandardCompose}
-              style={styles.newMsgBtn}>
-              <Ionicons name="create-outline" size={22} color="#ffffff" />
+              onPress={() => setTab('sent')}
+              style={[
+                styles.folderTab,
+                isCompactPhone && styles.folderTabCompact,
+                tab === 'sent' && styles.folderTabActive,
+              ]}>
+              <Text
+                numberOfLines={1}
+                style={[
+                  styles.folderTabText,
+                  isCompactPhone && styles.folderTabTextCompact,
+                  tab === 'sent' && styles.folderTabTextActive,
+                ]}>
+                Wysłane
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => setTab('announcements')}
+              style={[
+                styles.folderTab,
+                isCompactPhone && styles.folderTabCompact,
+                tab === 'announcements' && styles.folderTabActive,
+              ]}>
+              <Text
+                numberOfLines={1}
+                style={[
+                  styles.folderTabText,
+                  isCompactPhone && styles.folderTabTextCompact,
+                  tab === 'announcements' && styles.folderTabTextActive,
+                ]}>
+                Ogłoszenia
+              </Text>
+              {unreadAnnouncementsCount > 0 && (
+                <View
+                  style={[
+                    styles.unreadAnnouncementPill,
+                    isCompactPhone && styles.unreadPillCompact,
+                  ]}>
+                  <Text style={styles.unreadPillText}>
+                    {unreadAnnouncementsCount}
+                  </Text>
+                </View>
+              )}
             </TouchableOpacity>
           </View>
-        </View>
 
-        {/* 3-Tab Switcher (Odebrane | Wysłane | Ogłoszenia) */}
-        <View style={styles.folderBar}>
-          <TouchableOpacity
-            activeOpacity={0.85}
-            onPress={() => setTab('inbox')}
-            style={[
-              styles.folderTab,
-              tab === 'inbox' && styles.folderTabActive,
-            ]}>
-            <Text
-              numberOfLines={1}
-              style={[
-                styles.folderTabText,
-                tab === 'inbox' && styles.folderTabTextActive,
-              ]}>
-              Odebrane
-            </Text>
-            {unreadMessagesCount > 0 && (
-              <View style={styles.unreadPill}>
-                <Text style={styles.unreadPillText}>{unreadMessagesCount}</Text>
-              </View>
+          {/* Search Input */}
+          <View style={styles.searchBar}>
+            <Ionicons name="search" size={16} color="#64748b" />
+            <TextInput
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder={
+                tab === 'announcements'
+                  ? 'Szukaj w ogłoszeniach...'
+                  : 'Szukaj po temacie lub osobie...'
+              }
+              placeholderTextColor="#64748b"
+              style={styles.searchInput}
+            />
+            {searchQuery.length > 0 && (
+              <TouchableOpacity onPress={() => setSearchQuery('')}>
+                <Ionicons name="close-circle" size={17} color="#64748b" />
+              </TouchableOpacity>
             )}
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            activeOpacity={0.85}
-            onPress={() => setTab('sent')}
-            style={[
-              styles.folderTab,
-              tab === 'sent' && styles.folderTabActive,
-            ]}>
-            <Text
-              numberOfLines={1}
-              style={[
-                styles.folderTabText,
-                tab === 'sent' && styles.folderTabTextActive,
-              ]}>
-              Wysłane
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            activeOpacity={0.85}
-            onPress={() => setTab('announcements')}
-            style={[
-              styles.folderTab,
-              tab === 'announcements' && styles.folderTabActive,
-            ]}>
-            <Text
-              numberOfLines={1}
-              style={[
-                styles.folderTabText,
-                tab === 'announcements' && styles.folderTabTextActive,
-              ]}>
-              Ogłoszenia
-            </Text>
-            {unreadAnnouncementsCount > 0 && (
-              <View style={styles.unreadAnnouncementPill}>
-                <Text style={styles.unreadPillText}>
-                  {unreadAnnouncementsCount}
-                </Text>
-              </View>
-            )}
-          </TouchableOpacity>
-        </View>
-
-        {/* Search Input */}
-        <View style={styles.searchBar}>
-          <Ionicons name="search" size={16} color="#64748b" />
-          <TextInput
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-            placeholder={
-              tab === 'announcements'
-                ? 'Szukaj w ogłoszeniach...'
-                : 'Szukaj po temacie lub osobie...'
-            }
-            placeholderTextColor="#64748b"
-            style={styles.searchInput}
-          />
-          {searchQuery.length > 0 && (
-            <TouchableOpacity onPress={() => setSearchQuery('')}>
-              <Ionicons name="close-circle" size={17} color="#64748b" />
-            </TouchableOpacity>
-          )}
+          </View>
         </View>
       </View>
 
@@ -497,6 +512,7 @@ export default function MessagesScreen() {
           keyExtractor={(item) => item.id}
           contentContainerStyle={[
             styles.listContent,
+            isWideScreen && styles.wideContainer,
             { paddingBottom: listBottomPadding },
           ]}
           refreshControl={
@@ -566,6 +582,7 @@ export default function MessagesScreen() {
           keyExtractor={(item) => `${item.folderId}-${item.id}`}
           contentContainerStyle={[
             styles.listContent,
+            isWideScreen && styles.wideContainer,
             { paddingBottom: listBottomPadding },
           ]}
           refreshControl={
@@ -760,6 +777,7 @@ export default function MessagesScreen() {
             <Animated.View
               style={[
                 styles.annModalSheet,
+                isWideScreen && styles.annModalSheetWide,
                 {
                   marginTop: Math.max(insets.top + 24, 48),
                   paddingBottom: Math.max(insets.bottom + 18, 26),
@@ -873,9 +891,16 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     paddingTop: 10,
     paddingBottom: 12,
-    gap: 10,
     borderBottomWidth: 1,
     borderBottomColor: '#1e293b',
+  },
+  headerContent: {
+    gap: 10,
+  },
+  wideContainer: {
+    maxWidth: 860,
+    width: '100%',
+    alignSelf: 'center',
   },
   headerTopRow: {
     flexDirection: 'row',
@@ -883,16 +908,30 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 8,
   },
+  headerTopRowCompact: {
+    gap: 6,
+  },
   headerTitle: {
     flex: 1,
     fontSize: 24,
     fontWeight: '800',
     color: '#f8fafc',
   },
+  headerTitleCompact: {
+    fontSize: 20,
+  },
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+  },
+  headerActionsCompact: {
+    gap: 6,
+  },
+  actionBtnCompact: {
+    width: 36,
+    height: 38,
+    borderRadius: 11,
   },
   markAllReadInboxBtn: {
     width: 40,
@@ -927,6 +966,13 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(16, 185, 129, 0.45)',
     borderRadius: 13,
   },
+  excuseBtnCompact: {
+    height: 38,
+    minWidth: 36,
+    paddingHorizontal: 8,
+    borderRadius: 11,
+    gap: 4,
+  },
   excuseCountBadge: {
     backgroundColor: '#10b981',
     borderRadius: 999,
@@ -936,10 +982,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  excuseCountBadgeCompact: {
+    minWidth: 17,
+    height: 17,
+    paddingHorizontal: 4,
+  },
   excuseCountText: {
     color: '#064e3b',
     fontSize: 11,
     fontWeight: '800',
+  },
+  excuseCountTextCompact: {
+    fontSize: 10,
   },
   newMsgBtn: {
     width: 44,
@@ -949,6 +1003,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  newMsgBtnCompact: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+  },
   folderBar: {
     flexDirection: 'row',
     backgroundColor: '#1e293b',
@@ -956,6 +1015,10 @@ const styles = StyleSheet.create({
     padding: 3,
     borderWidth: 1,
     borderColor: '#334155',
+    gap: 2,
+  },
+  folderBarCompact: {
+    padding: 2,
     gap: 2,
   },
   folderTab: {
@@ -967,6 +1030,12 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     paddingHorizontal: 4,
     borderRadius: 9,
+    minWidth: 0,
+  },
+  folderTabCompact: {
+    gap: 3,
+    paddingVertical: 6,
+    paddingHorizontal: 2,
   },
   folderTabActive: {
     backgroundColor: '#3b82f6',
@@ -975,6 +1044,10 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     color: '#94a3b8',
+    flexShrink: 1,
+  },
+  folderTabTextCompact: {
+    fontSize: 11,
   },
   folderTabTextActive: {
     color: '#ffffff',
@@ -985,6 +1058,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 5.5,
     paddingVertical: 1,
     borderRadius: 999,
+  },
+  unreadPillCompact: {
+    paddingHorizontal: 4,
   },
   unreadAnnouncementPill: {
     backgroundColor: '#6366f1',
@@ -1173,6 +1249,13 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderColor: '#334155',
     overflow: 'hidden',
+  },
+  annModalSheetWide: {
+    maxWidth: 640,
+    width: '100%',
+    alignSelf: 'center',
+    borderRadius: 26,
+    borderWidth: 1,
   },
   annHandleWrap: {
     alignItems: 'center',

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { DarkTheme, DefaultTheme, ThemeProvider, useRouter } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
-import { useColorScheme, View } from 'react-native';
+import { Platform, useColorScheme, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
@@ -13,6 +13,7 @@ import {
 import { LibrusProvider, useLibrus } from '@/context/LibrusContext';
 import {
   addNotificationResponseListener,
+  ensureNotificationPermissionsOnStartup,
   getInitialNotificationUrlAsync,
   syncBackgroundRegistrationWithSettings,
 } from '@/services/backgroundSync';
@@ -20,11 +21,17 @@ import { checkForAppUpdate, UpdateCheckResult } from '@/services/updateService';
 import { getAutoUpdateEnabled, saveAutoUpdateEnabled } from '@/services/fileCache';
 import { UpdateModal } from '@/components/update-modal';
 
-SplashScreen.preventAutoHideAsync();
+SplashScreen.preventAutoHideAsync().catch(() => {});
 
 function NotificationNavigationBridge() {
   const router = useRouter();
-  const { openCredentialsModal } = useLibrus();
+  const { openCredentialsModal, isAuthenticated } = useLibrus();
+
+  useEffect(() => {
+    if (isAuthenticated && Platform.OS !== 'web') {
+      void ensureNotificationPermissionsOnStartup();
+    }
+  }, [isAuthenticated]);
 
   useEffect(() => {
     let mounted = true;
@@ -62,6 +69,9 @@ export default function TabLayout() {
   const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
 
   useEffect(() => {
+    if (Platform.OS === 'web') {
+      return;
+    }
     let cancelled = false;
     const timer = setTimeout(() => {
       if (!getAutoUpdateEnabled()) {

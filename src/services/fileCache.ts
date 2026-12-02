@@ -1,4 +1,5 @@
 import { Directory, File, Paths } from 'expo-file-system';
+import { Platform } from 'react-native';
 import {
   ActivityFeedStore,
   AttendanceMark,
@@ -17,6 +18,8 @@ import {
 } from '../types/librus';
 
 const CACHE_SUBDIR = 'ligmus_cache';
+const WEB_CACHE_PREFIX = 'ligmus_cache_';
+const webMemoryCache = new Map<string, string>();
 const MAX_CACHED_WEEKS = 48;
 const WEEKS_INDEX_FILE = 'timetable_index.json';
 const ATTENDANCE_FILE = 'attendance.json';
@@ -108,6 +111,27 @@ function getCacheDirectory(): Directory {
 }
 
 function readJsonSync<T>(fileName: string): T | null {
+  if (Platform.OS === 'web') {
+    const key = `${WEB_CACHE_PREFIX}${fileName}`;
+    try {
+      const raw =
+        (typeof window !== 'undefined' && window.localStorage
+          ? window.localStorage.getItem(key)
+          : null) ??
+        webMemoryCache.get(key) ??
+        null;
+      if (!raw) return null;
+      return JSON.parse(raw) as T;
+    } catch {
+      const mem = webMemoryCache.get(key);
+      if (!mem) return null;
+      try {
+        return JSON.parse(mem) as T;
+      } catch {
+        return null;
+      }
+    }
+  }
   try {
     const dir = getCacheDirectory();
     const file = new File(dir, fileName);
@@ -122,6 +146,19 @@ function readJsonSync<T>(fileName: string): T | null {
 }
 
 function writeJsonSync<T>(fileName: string, data: T): void {
+  if (Platform.OS === 'web') {
+    const key = `${WEB_CACHE_PREFIX}${fileName}`;
+    try {
+      const raw = JSON.stringify(data);
+      webMemoryCache.set(key, raw);
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(key, raw);
+      }
+    } catch {
+      // Ignore web storage errors
+    }
+    return;
+  }
   try {
     const dir = getCacheDirectory();
     const file = new File(dir, fileName);
@@ -132,6 +169,18 @@ function writeJsonSync<T>(fileName: string, data: T): void {
 }
 
 function deleteFileSync(fileName: string): void {
+  if (Platform.OS === 'web') {
+    try {
+      const key = `${WEB_CACHE_PREFIX}${fileName}`;
+      webMemoryCache.delete(key);
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.removeItem(key);
+      }
+    } catch {
+      // Ignore web storage errors
+    }
+    return;
+  }
   try {
     const dir = getCacheDirectory();
     const file = new File(dir, fileName);
@@ -808,6 +857,26 @@ export function clearDataCachesOnly(): void {
 }
 
 export function clearAllFileCaches(): void {
+  if (Platform.OS === 'web') {
+    try {
+      webMemoryCache.clear();
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const keysToRemove: string[] = [];
+        for (let i = 0; i < window.localStorage.length; i++) {
+          const k = window.localStorage.key(i);
+          if (k && k.startsWith(WEB_CACHE_PREFIX)) {
+            keysToRemove.push(k);
+          }
+        }
+        for (const k of keysToRemove) {
+          window.localStorage.removeItem(k);
+        }
+      }
+    } catch {
+      // Ignore web storage errors
+    }
+    return;
+  }
   try {
     const dir = new Directory(Paths.document, CACHE_SUBDIR);
     if (dir.exists) {

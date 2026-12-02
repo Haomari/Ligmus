@@ -1,4 +1,6 @@
 import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
+import { logError, logInfo, logWarn } from './logger';
 import {
   AttendanceMark,
   AttendanceStats,
@@ -76,6 +78,177 @@ export interface AuthInvalidState {
   notifiedInBackground?: boolean;
 }
 
+export interface ParsedSubstitutionTooltip {
+  subjectFrom?: string;
+  subjectTo?: string;
+  teacherFrom?: string;
+  teacherTo?: string;
+  classroomFrom?: string;
+  classroomTo?: string;
+  classGroupFrom?: string;
+  classGroupTo?: string;
+  addedAt?: string;
+  rawNote?: string;
+}
+
+function splitBeforeAfter(value: string): { from?: string; to?: string } {
+  const clean = value.replace(/\s+/g, ' ').trim();
+  if (!clean) return {};
+  const arrowMatch = clean.match(/^(.*?)\s*(?:->|→|=>)\s*(.+)$/);
+  if (arrowMatch) {
+    const from = arrowMatch[1].trim();
+    const to = arrowMatch[2].trim();
+    return {
+      from: from || undefined,
+      to: to || undefined,
+    };
+  }
+  return { to: clean };
+}
+
+/**
+ * Parses Librus Synergia substitution/change tooltips attached to `.plan-lekcji-info` or cell elements, e.g.:
+ *   Data: 2026-11-13
+ *   Nr lekcji: 3
+ *   Klasa: 5F gr_2 -> [Z] 5F gr_2
+ *   Nauczyciel: Śledź Piotr -> Mażul Anna
+ *   Przedmiot: Przygotowanie do pracy zawodowej INF -> Zajęcia z wychowawcą
+ *   Sala: 03 -> Biblioteka
+ *   Data dodania: 2026-11-12 czw.
+ */
+export function parseSubstitutionTooltipFromCellHtml(
+  cellHtml: string
+): ParsedSubstitutionTooltip | null {
+  if (!cellHtml) return null;
+
+  const rawTitles: string[] = [];
+
+  // 1. Prioritize title attributes on .plan-lekcji-info elements
+  for (const m of cellHtml.matchAll(
+    /<(?:div|span|a)\b([^>]*class="[^"]*plan-lekcji-info[^"]*"[^>]*)>/gi
+  )) {
+    const attrs = m[1] || '';
+    const tm = attrs.match(/\btitle="([^"]*)"/i) || attrs.match(/\btitle='([^']*)'/i);
+    if (tm && tm[1]) {
+      rawTitles.push(tm[1]);
+    }
+  }
+
+  // 2. Fallback: any title="..." attribute in the cell containing structured substitution labels
+  if (rawTitles.length === 0) {
+    for (const tm of cellHtml.matchAll(/\btitle=(?:"([^"]*)"|'([^']*)')/gi)) {
+      const candidate = tm[1] || tm[2] || '';
+      if (/(?:Nauczyciel|Przedmiot|Sala|Klasa|Data dodania)\s*:/i.test(candidate)) {
+        rawTitles.push(candidate);
+      }
+    }
+  }
+
+  if (rawTitles.length === 0) return null;
+
+  const combinedText = rawTitles
+    .map((t) => decodeHtmlEntities(t, { stripTags: true, preserveNewlines: true }))
+    .filter(Boolean)
+    .join('\n');
+
+  if (!combinedText.trim()) return null;
+
+  const knownFieldRegex =
+    /^(Data|Nr\s+lekcji|Klasa|Nauczyciel|Przedmiot|Sala|Data\s+dodania|Uwagi|Opis|Powód|Powod|Zastępstwo|Zastepstwo|Rodzaj)\s*:\s*(.*)$/i;
+
+  const fields = new Map<string, string>();
+  const extraLines: string[] = [];
+  let lastKey: string | null = null;
+
+  for (const rawLine of combinedText.split(/\r?\n/)) {
+    const line = rawLine.replace(/\s+/g, ' ').trim();
+    if (!line) continue;
+    const match = line.match(knownFieldRegex);
+    if (match) {
+      const normalizedKey = match[1]
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .replace('powod', 'powód')
+        .replace('zastepstwo', 'zastępstwo');
+      fields.set(normalizedKey, match[2].trim());
+      lastKey = normalizedKey;
+    } else if (lastKey) {
+      // Continuation line of a wrapped field (e.g., long subject name wrapping onto next line)
+      const prevVal = fields.get(lastKey) || '';
+      fields.set(lastKey, prevVal ? `${prevVal} ${line}` : line);
+    } else {
+      extraLines.push(line);
+    }
+  }
+
+  const result: ParsedSubstitutionTooltip = {};
+
+  const subjVal = fields.get('przedmiot');
+  if (subjVal) {
+    const { from, to } = splitBeforeAfter(subjVal);
+    if (from) result.subjectFrom = from;
+    if (to) result.subjectTo = to;
+  }
+
+  const teacherVal = fields.get('nauczyciel');
+  if (teacherVal) {
+    const { from, to } = splitBeforeAfter(teacherVal);
+    if (from) result.teacherFrom = cleanLibrusPersonName(from);
+    if (to) result.teacherTo = cleanLibrusPersonName(to);
+  }
+
+  const roomVal = fields.get('sala');
+  if (roomVal) {
+    const { from, to } = splitBeforeAfter(roomVal);
+    const cleanRoom = (r?: string) =>
+      r ? r.replace(/^(?:s\.|sala)\s+/i, '').trim() || undefined : undefined;
+    if (from) result.classroomFrom = cleanRoom(from);
+    if (to) result.classroomTo = cleanRoom(to);
+  }
+
+  const classVal = fields.get('klasa');
+  if (classVal) {
+    const { from, to } = splitBeforeAfter(classVal);
+    if (from) result.classGroupFrom = from;
+    if (to) result.classGroupTo = to;
+  }
+
+  const addedAt = fields.get('data dodania');
+  if (addedAt) {
+    result.addedAt = addedAt;
+  }
+
+  const noteParts: string[] = [];
+  for (const key of ['uwagi', 'opis', 'powód', 'zastępstwo']) {
+    const v = fields.get(key);
+    if (v && !/^zast[ęe]pstwo$/i.test(v)) {
+      noteParts.push(v);
+    }
+  }
+  for (const line of extraLines) {
+    if (!/^zast[ęe]pstwo$/i.test(line)) {
+      noteParts.push(line);
+    }
+  }
+  if (noteParts.length > 0) {
+    result.rawNote = noteParts.join(' · ');
+  }
+
+  const hasAny = Boolean(
+    result.subjectFrom ||
+      result.subjectTo ||
+      result.teacherFrom ||
+      result.teacherTo ||
+      result.classroomFrom ||
+      result.classroomTo ||
+      result.classGroupFrom ||
+      result.classGroupTo ||
+      result.addedAt ||
+      result.rawNote
+  );
+  return hasAny ? result : null;
+}
+
 /**
  * Removes duplicate parenthesized names returned by Librus Synergia, e.g.
  * "Ryczkowska Maria (Ryczkowska Maria) [Nauczyciel]" -> "Ryczkowska Maria [Nauczyciel]"
@@ -106,27 +279,113 @@ function makeBannerHeader() {
   return `${shiftCharacters(Math.random())}_${shiftCharacters(Date.now())}`;
 }
 
+function splitSetCookieString(cookiesString: string): string[] {
+  if (!cookiesString) return [];
+  const cookiesStrings: string[] = [];
+  let pos = 0;
+  let start: number;
+  let ch: string;
+  let lastComma: number;
+  let nextStart: number;
+  let cookiesSeparatorFound: boolean;
+
+  function skipWhitespace() {
+    while (pos < cookiesString.length && /\s/.test(cookiesString.charAt(pos))) {
+      pos += 1;
+    }
+    return pos < cookiesString.length;
+  }
+
+  function notSpecialChar() {
+    ch = cookiesString.charAt(pos);
+    return ch !== '=' && ch !== ';' && ch !== ',';
+  }
+
+  while (pos < cookiesString.length) {
+    start = pos;
+    cookiesSeparatorFound = false;
+
+    while (skipWhitespace()) {
+      ch = cookiesString.charAt(pos);
+      if (ch === ',') {
+        lastComma = pos;
+        pos += 1;
+        skipWhitespace();
+        nextStart = pos;
+        while (pos < cookiesString.length && notSpecialChar()) {
+          pos += 1;
+        }
+        if (pos < cookiesString.length && cookiesString.charAt(pos) === '=') {
+          cookiesSeparatorFound = true;
+          pos = nextStart;
+          cookiesStrings.push(cookiesString.substring(start, lastComma));
+          start = pos;
+        } else {
+          pos = lastComma + 1;
+        }
+      } else {
+        pos += 1;
+      }
+    }
+
+    if (!cookiesSeparatorFound || pos >= cookiesString.length) {
+      cookiesStrings.push(cookiesString.substring(start, cookiesString.length));
+    }
+  }
+
+  return cookiesStrings.map((c) => c.trim()).filter(Boolean);
+}
+
+const webStoredDataMemory = new Map<string, string>();
+
 class CookieStore {
   private cookies = new Map<string, string>();
 
   setFromHeaders(headers: Headers) {
-    let rawCookies: string[] = [];
+    const rawCookies: string[] = [];
+
+    if (Platform.OS === 'web') {
+      const proxySetCookie = headers.get('x-librus-set-cookie');
+      if (proxySetCookie) {
+        try {
+          const parsed = JSON.parse(proxySetCookie);
+          if (Array.isArray(parsed)) {
+            for (const item of parsed) {
+              if (typeof item === 'string') {
+                rawCookies.push(...splitSetCookieString(item));
+              }
+            }
+          }
+        } catch {
+          // Ignore malformed header JSON
+        }
+      }
+    }
+
     if (typeof (headers as any).getSetCookie === 'function') {
-      rawCookies = (headers as any).getSetCookie();
+      const list = (headers as any).getSetCookie() as string[];
+      for (const item of list) {
+        rawCookies.push(...splitSetCookieString(item));
+      }
     } else if (headers.get('set-cookie')) {
-      rawCookies = [headers.get('set-cookie')!];
+      rawCookies.push(...splitSetCookieString(headers.get('set-cookie')!));
     }
 
     for (const raw of rawCookies) {
-      const parts = raw.split(';')[0].split('=');
-      if (parts.length >= 2) {
-        const name = parts[0].trim();
-        const value = parts.slice(1).join('=').trim();
+      const firstPart = raw.split(';')[0] || '';
+      const eqIdx = firstPart.indexOf('=');
+      if (eqIdx > 0) {
+        const name = firstPart.slice(0, eqIdx).trim();
+        const value = firstPart.slice(eqIdx + 1).trim();
         if (name) {
           this.cookies.set(name, value);
         }
       }
     }
+  }
+
+  getCookieNames(): string[] {
+    return Array.from(this.cookies.keys());
   }
 
   getNonDefaultCookiesString(): string {
@@ -235,6 +494,17 @@ class LibrusClient {
   }
 
   private async getStoredData(key: string): Promise<string | null> {
+    if (Platform.OS === 'web') {
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          const val = window.localStorage.getItem(key);
+          if (val !== null) return val;
+        }
+        return webStoredDataMemory.get(key) ?? null;
+      } catch {
+        return webStoredDataMemory.get(key) ?? null;
+      }
+    }
     try {
       return await SecureStore.getItemAsync(key);
     } catch {
@@ -243,12 +513,30 @@ class LibrusClient {
   }
 
   private async saveStoredData(key: string, val: string): Promise<void> {
+    if (Platform.OS === 'web') {
+      webStoredDataMemory.set(key, val);
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.setItem(key, val);
+        }
+      } catch {}
+      return;
+    }
     try {
       await SecureStore.setItemAsync(key, val);
     } catch {}
   }
 
   private async deleteStoredData(key: string): Promise<void> {
+    if (Platform.OS === 'web') {
+      webStoredDataMemory.delete(key);
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.removeItem(key);
+        }
+      } catch {}
+      return;
+    }
     try {
       await SecureStore.deleteItemAsync(key);
     } catch {}
@@ -365,7 +653,59 @@ class LibrusClient {
     };
 
     const customCookies = this.cookieStore.getNonDefaultCookiesString();
-    if (customCookies) {
+
+    if (Platform.OS === 'web') {
+      const proxyHeaders: Record<string, string> = {};
+      for (const [k, v] of Object.entries(headers)) {
+        const lower = k.toLowerCase();
+        if (lower === 'referer') {
+          proxyHeaders['X-Librus-Referer'] = v;
+        } else if (lower === 'origin') {
+          proxyHeaders['X-Librus-Origin'] = v;
+        } else if (lower === 'user-agent') {
+          proxyHeaders['X-Librus-User-Agent'] = v;
+        } else if (lower !== 'cookie') {
+          proxyHeaders[k] = v;
+        }
+      }
+
+      if (customCookies) {
+        proxyHeaders['X-Librus-Cookie'] = customCookies;
+      }
+
+      const shouldProxy =
+        url.startsWith('https://synergia.librus.pl') ||
+        url.startsWith('https://api.librus.pl');
+      const targetUrl = shouldProxy
+        ? `/api/proxy?url=${encodeURIComponent(url)}`
+        : url;
+
+      const res = await fetch(targetUrl, {
+        ...options,
+        headers: proxyHeaders,
+      });
+
+      this.cookieStore.setFromHeaders(res.headers);
+
+      const finalUrl = res.headers.get('x-final-url');
+      if (finalUrl) {
+        try {
+          Object.defineProperty(res, 'url', {
+            value: finalUrl,
+            configurable: true,
+          });
+        } catch {
+          // Ignore if url is non-configurable
+        }
+      }
+
+      return res;
+    }
+
+    // On iOS, keep credentials: 'include' so NSHTTPCookieStorage natively captures and sends all 302 redirect cookies
+    // (oauth_state, DZIENNIKSID, SDZIENNIKSID), and do NOT attach headers['Cookie'] on iOS when credentials: 'include'
+    // is active (preventing RCTNetworking.mm from concatenating native + JS cookies with a comma ',').
+    if (Platform.OS !== 'ios' && customCookies) {
       headers['Cookie'] = customCookies;
     }
 
@@ -441,11 +781,21 @@ class LibrusClient {
   ): Promise<{ success: boolean; error?: string; isAuthRejection?: boolean }> {
     try {
       this.cookieStore.clear();
+      logInfo(
+        'OAuth',
+        `Rozpoczęto logowanie OAuth (${Platform.OS})`,
+        `login=${login}`
+      );
 
       // Step 1: Initial redirect request
       const r1 = await this.doFetch('https://synergia.librus.pl/loguj/portalRodzina', {
         headers: { Referer: 'https://portal.librus.pl/' },
       });
+      logInfo(
+        'OAuth:Step1',
+        `GET /loguj/portalRodzina -> HTTP ${r1.status}`,
+        `url=${r1.url || 'brak'}, cookies=[${this.cookieStore.getCookieNames().join(', ')}]`
+      );
 
       const authUrl =
         r1.url && r1.url.includes('OAuth')
@@ -461,6 +811,17 @@ class LibrusClient {
         loginPageUrl =
           r2.url ||
           (r2.headers.get('location') ? new URL(r2.headers.get('location')!, authUrl).toString() : authUrl);
+        logInfo(
+          'OAuth:Step2',
+          `Otwarto stronę autoryzacji -> HTTP ${r2.status}`,
+          `loginPageUrl=${loginPageUrl}, cookies=[${this.cookieStore.getCookieNames().join(', ')}]`
+        );
+      } else {
+        logInfo(
+          'OAuth:Step2',
+          'Użyto adresu OAuth z przekierowania Step 1',
+          `loginPageUrl=${loginPageUrl}`
+        );
       }
 
       // Step 3: POST credentials
@@ -482,10 +843,20 @@ class LibrusClient {
         },
         body: formBody.toString(),
       });
+      logInfo(
+        'OAuth:Step3',
+        `POST poświadczeń -> HTTP ${r3.status}`,
+        `url=${loginPageUrl}, cookies=[${this.cookieStore.getCookieNames().join(', ')}]`
+      );
 
       const loginJson = await r3.json().catch(() => null);
 
       if (!loginJson) {
+        logError(
+          'OAuth:Step3',
+          `Brak poprawnej odpowiedzi JSON z serwera OAuth (HTTP ${r3.status})`,
+          `url=${r3.url || loginPageUrl}`
+        );
         return {
           success: false,
           isAuthRejection: false,
@@ -502,6 +873,12 @@ class LibrusClient {
           typeof rawErr === 'string'
             ? rawErr
             : rawErr?.message || rawErr?.code || (rawErr ? JSON.stringify(rawErr) : 'Niepoprawny login lub hasło');
+
+        logWarn(
+          'OAuth:Step3',
+          `Logowanie odrzucone przez OAuth: ${errorText}`,
+          `httpStatus=${r3.status}, status=${loginJson?.status ?? 'brak'}, cookies=[${this.cookieStore.getCookieNames().join(', ')}]`
+        );
 
         const isServerOrRateLimit =
           r3.status >= 500 ||
@@ -537,8 +914,19 @@ class LibrusClient {
         const finalUrl = hopRes.url || currentUrl;
         const bodyText = await hopRes.text().catch(() => '');
 
+        logInfo(
+          'OAuth:Step4',
+          `Hop #${hop + 1} -> HTTP ${hopRes.status}`,
+          `currentUrl=${currentUrl}, finalUrl=${finalUrl}, cookies=[${this.cookieStore.getCookieNames().join(', ')}]`
+        );
+
         // Handle intermediate requiredActions (such as leakedPasswordChangeAdvised)
         if (bodyText.includes('requiredActions')) {
+          logWarn(
+            'OAuth:Step4',
+            `Wykryto requiredActions na hopie #${hop + 1}, próba pominięcia`,
+            `finalUrl=${finalUrl}`
+          );
           const skipRes = await this.doFetch(finalUrl, {
             method: 'POST',
             headers: {
@@ -566,6 +954,11 @@ class LibrusClient {
           (hopRes.headers.get('location') && hopRes.headers.get('location')!.includes('synergia.librus.pl'))
         ) {
           reachedSynergia = true;
+          logInfo(
+            'OAuth:Step4',
+            `Połączono z Synergią na hopie #${hop + 1}`,
+            `finalUrl=${finalUrl}, cookies=[${this.cookieStore.getCookieNames().join(', ')}]`
+          );
           break;
         }
 
@@ -578,6 +971,10 @@ class LibrusClient {
       }
 
       if (sawUnskippableRequiredAction && !reachedSynergia) {
+        logWarn(
+          'OAuth:Step4',
+          'Nie udało się pominąć requiredActions — wymagana zmiana hasła w portalu Librus'
+        );
         return {
           success: false,
           isAuthRejection: true,
@@ -597,6 +994,12 @@ class LibrusClient {
         JSON.stringify(this.cookieStore.toJSON())
       );
 
+      logInfo(
+        'OAuth',
+        `Logowanie zakończone powodzeniem (reachedSynergia=${reachedSynergia})`,
+        `cookies=[${this.cookieStore.getCookieNames().join(', ')}]`
+      );
+
       if (this.authInvalidState !== null) {
         this.authInvalidState = null;
         await this.deleteStoredData(STORAGE_KEYS.AUTH_INVALID);
@@ -611,6 +1014,7 @@ class LibrusClient {
         typeof err === 'string'
           ? err
           : err?.message || err?.code || (err ? JSON.stringify(err) : 'Błąd połączenia z serwerem Synergia');
+      logError('OAuth', `Wyjątek podczas logowania OAuth: ${errMsg}`);
       return {
         success: false,
         isAuthRejection: false,
@@ -1004,6 +1408,17 @@ class LibrusClient {
           teacher = tail;
         }
 
+        // Strip Librus substitution/group suffix such as "([Z] 5F gr_2)" or "(5F gr_1)" from teacher display
+        if (teacher) {
+          const stripped = teacher
+            .replace(/\s*\(\s*\[Z\][^)]*\)\s*$/i, '')
+            .replace(/\s*\(\s*\d+\s*[A-Za-z][^)]*\)\s*$/i, '')
+            .trim();
+          if (stripped) {
+            teacher = stripped;
+          }
+        }
+
         return { subject, teacher, classroom };
       };
 
@@ -1164,6 +1579,7 @@ class LibrusClient {
             .filter(Boolean);
           const flagText = flagMatches.join(', ');
           const flagLower = flagText.toLowerCase();
+          const tooltipInfo = parseSubstitutionTooltipFromCellHtml(cellHtml);
           const isFreeDayFlag = /(?:woln|[śs]wi[ęe]t|feri|wakacj|przerw)/i.test(flagLower);
 
           if (isFreeDayFlag) {
@@ -1235,31 +1651,82 @@ class LibrusClient {
             flagLower.includes('odwolan') ||
             isFreeDay;
 
-          const hasOriginal = Boolean(activeEntry && struckEntry);
+          const hasStruckOriginal = Boolean(activeEntry && struckEntry);
+          const hasTooltipDiff = Boolean(
+            tooltipInfo &&
+              (tooltipInfo.subjectFrom ||
+                tooltipInfo.teacherFrom ||
+                tooltipInfo.classroomFrom ||
+                tooltipInfo.classGroupFrom)
+          );
           const isSubstitution =
             !isCancelled &&
-            (hasOriginal ||
+            (hasStruckOriginal ||
+              hasTooltipDiff ||
               flagLower.includes('zastępstw') ||
               flagLower.includes('zastepstw') ||
               flagLower.includes('przesuni') ||
               flagLower.includes('zmian'));
 
+          const resolvedSubject = primary.subject || tooltipInfo?.subjectTo || '';
+          const resolvedTeacher =
+            tooltipInfo?.teacherTo || primary.teacher || '';
+          const resolvedClassroom =
+            primary.classroom || tooltipInfo?.classroomTo || '';
+
+          const origSubject = tooltipInfo?.subjectFrom || struckEntry?.subject;
+          const origTeacher = tooltipInfo?.teacherFrom || struckEntry?.teacher;
+          const origClassroom = tooltipInfo?.classroomFrom || struckEntry?.classroom;
+          const origClassGroup = tooltipInfo?.classGroupFrom;
+
+          const resolvedOriginal =
+            hasStruckOriginal || origSubject || origTeacher || origClassroom || origClassGroup
+              ? {
+                  subject: origSubject,
+                  teacher: origTeacher,
+                  classroom: origClassroom,
+                  classGroup: origClassGroup,
+                }
+              : undefined;
+
+          const normVal = (v?: string) => (v || '').replace(/\s+/g, ' ').trim().toLowerCase();
+          const subjChanged = Boolean(
+            resolvedOriginal?.subject &&
+              normVal(resolvedOriginal.subject) !== normVal(resolvedSubject)
+          );
+          const teacherChanged = Boolean(
+            resolvedOriginal?.teacher &&
+              normVal(resolvedOriginal.teacher) !== normVal(resolvedTeacher)
+          );
+          const roomChanged = Boolean(
+            resolvedOriginal?.classroom &&
+              normVal(resolvedOriginal.classroom) !== normVal(resolvedClassroom)
+          );
+
           let changeType: 'substitution' | 'room' | 'moved' | null = null;
           if (!isCancelled && isSubstitution) {
             if (flagLower.includes('przesuni')) {
               changeType = 'moved';
-            } else if (
-              struckEntry &&
-              activeEntry &&
-              struckEntry.subject === activeEntry.subject &&
-              struckEntry.teacher === activeEntry.teacher &&
-              struckEntry.classroom !== activeEntry.classroom
-            ) {
+            } else if (roomChanged && !subjChanged && !teacherChanged) {
               changeType = 'room';
             } else {
               changeType = 'substitution';
             }
           }
+
+          const substitutionMeta =
+            tooltipInfo &&
+            (tooltipInfo.classGroupFrom ||
+              tooltipInfo.classGroupTo ||
+              tooltipInfo.addedAt ||
+              tooltipInfo.rawNote)
+              ? {
+                  classGroupFrom: tooltipInfo.classGroupFrom,
+                  classGroupTo: tooltipInfo.classGroupTo,
+                  addedAt: tooltipInfo.addedAt,
+                  rawNote: tooltipInfo.rawNote,
+                }
+              : undefined;
 
           const dayIso = days[dayIdx].date;
           const lesson: TimetableLesson = {
@@ -1268,21 +1735,15 @@ class LibrusClient {
             startTime,
             endTime,
             timeSpan,
-            subject: primary.subject,
-            teacher: primary.teacher,
-            classroom: primary.classroom,
+            subject: resolvedSubject,
+            teacher: resolvedTeacher,
+            classroom: resolvedClassroom,
             isCancelled: isCancelled || undefined,
             isFreeDay: isFreeDay || undefined,
             isSubstitution: isSubstitution || undefined,
             changeType,
-            original:
-              hasOriginal && struckEntry
-                ? {
-                    subject: struckEntry.subject,
-                    teacher: struckEntry.teacher,
-                    classroom: struckEntry.classroom,
-                  }
-                : undefined,
+            original: resolvedOriginal,
+            substitutionMeta,
             note: flagText || undefined,
           };
 
@@ -1398,6 +1859,7 @@ class LibrusClient {
               changeType: undefined,
               note: undefined,
               original: undefined,
+              substitutionMeta: undefined,
             })),
           };
         });
@@ -2460,7 +2922,7 @@ class LibrusClient {
         ...(options.headers || {}),
       };
 
-      if (options.includeManualSynergiaCookie) {
+      if (options.includeManualSynergiaCookie && Platform.OS !== 'ios') {
         const customCookies = this.cookieStore.getNonDefaultCookiesString();
         if (customCookies) {
           headers['Cookie'] = customCookies;

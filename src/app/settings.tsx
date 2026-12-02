@@ -2,8 +2,12 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Linking,
+  Modal,
   Platform,
+  Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   Switch,
   Text,
@@ -20,11 +24,26 @@ import { getEffectiveBottomInset, WIDE_LAYOUT_BREAKPOINT } from '@/constants/lay
 import { useLibrus } from '@/context/LibrusContext';
 import { librusClient } from '@/services/librusClient';
 import {
+  clearDiagnosticLogs,
+  DiagnosticLogEntry,
+  formatDiagnosticLogsText,
+  getDiagnosticLogs,
+  subscribeDiagnosticLogs,
+} from '@/services/logger';
+import {
+  clampSyncInterval,
   DEFAULT_SYNC_SETTINGS,
+  formatClockTime,
+  getNotificationPermissionStatus,
   getSyncSettings,
   isExpoGo,
+  MIN_SYNC_INTERVAL_MINUTES,
+  NotificationPermissionStatus,
   requestNotificationPermissions,
+  runManualBackgroundSyncTestAsync,
   saveSyncSettings,
+  sendTestNotificationAsync,
+  SyncCategoryPrefs,
   SyncSettings,
 } from '@/services/backgroundSync';
 import {
@@ -76,6 +95,19 @@ export default function SettingsScreen() {
   } = useLibrus();
 
   const [syncSettings, setSyncSettings] = useState<SyncSettings>(DEFAULT_SYNC_SETTINGS);
+  const [customIntervalText, setCustomIntervalText] = useState<string>(
+    String(DEFAULT_SYNC_SETTINGS.intervalMinutes)
+  );
+  const [intervalMinHint, setIntervalMinHint] = useState<boolean>(false);
+  const [notifPermission, setNotifPermission] =
+    useState<NotificationPermissionStatus>('unavailable');
+  const [testingNotif, setTestingNotif] = useState<boolean>(false);
+  const [runningManualSync, setRunningManualSync] = useState<boolean>(false);
+  const [timePickerTarget, setTimePickerTarget] = useState<'start' | 'end' | null>(null);
+  const [pickerHour, setPickerHour] = useState<number>(22);
+  const [pickerMinute, setPickerMinute] = useState<number>(0);
+  const [pickerHourText, setPickerHourText] = useState<string>('22');
+  const [pickerMinuteText, setPickerMinuteText] = useState<string>('00');
   const [excuseStore, setExcuseStore] = useState<ExcusePresetsStore>(() =>
     getExcusePresetsStore()
   );
@@ -98,12 +130,26 @@ export default function SettingsScreen() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateModalInfo, setUpdateModalInfo] = useState<UpdateCheckResult | null>(null);
+  const [diagModalVisible, setDiagModalVisible] = useState(false);
+  const [diagLogs, setDiagLogs] = useState<DiagnosticLogEntry[]>(() => getDiagnosticLogs());
+  const [copiedLogs, setCopiedLogs] = useState(false);
 
   useEffect(() => {
-    getSyncSettings().then(setSyncSettings);
-    return onAutoUpdateSettingChange((next) => {
+    getSyncSettings().then((loaded) => {
+      setSyncSettings(loaded);
+      setCustomIntervalText(String(loaded.intervalMinutes));
+    });
+    getNotificationPermissionStatus().then(setNotifPermission);
+    const unsubAutoUpdate = onAutoUpdateSettingChange((next) => {
       setAutoUpdateEnabled(next);
     });
+    const unsubDiagLogs = subscribeDiagnosticLogs(() => {
+      setDiagLogs(getDiagnosticLogs());
+    });
+    return () => {
+      unsubAutoUpdate();
+      unsubDiagLogs();
+    };
   }, []);
 
   useFocusEffect(
@@ -115,12 +161,43 @@ export default function SettingsScreen() {
         setDownloadFolderUri(getDownloadFolderUri());
         setUpdateChannel(getUpdateChannel(APP_VERSION));
         setAutoUpdateEnabled(getAutoUpdateEnabled());
+        setDiagLogs(getDiagnosticLogs());
+        getNotificationPermissionStatus().then((st) => {
+          if (active) setNotifPermission(st);
+        });
       });
       return () => {
         active = false;
       };
     }, [])
   );
+
+  const handleCopyDiagLogs = async () => {
+    const formatted = formatDiagnosticLogsText();
+    try {
+      if (
+        Platform.OS === 'web' &&
+        typeof navigator !== 'undefined' &&
+        navigator.clipboard?.writeText
+      ) {
+        await navigator.clipboard.writeText(formatted);
+      } else {
+        await Share.share({ message: formatted });
+      }
+      setCopiedLogs(true);
+      setTimeout(() => {
+        setCopiedLogs(false);
+      }, 2000);
+    } catch {
+      Alert.alert('Błąd', 'Nie udało się skopiować ani udostępnić logów.');
+    }
+  };
+
+  const handleClearDiagLogs = () => {
+    clearDiagnosticLogs();
+    setDiagLogs(getDiagnosticLogs());
+    setCopiedLogs(false);
+  };
 
   const activePreset: ExcusePreset = useMemo(() => {
     return (
@@ -319,32 +396,167 @@ export default function SettingsScreen() {
     setToastMessage('Przywrócono pytanie o folder przy pobraniu');
   };
 
+  const persistSyncSettings = async (next: SyncSettings) => {
+    setSyncSettings(next);
+    setCustomIntervalText(String(next.intervalMinutes));
+    const saved = await saveSyncSettings(next);
+    setSyncSettings(saved);
+    setCustomIntervalText(String(saved.intervalMinutes));
+  };
+
+  const handleRequestOrOpenNotifPermission = async () => {
+    if (notifPermission === 'denied') {
+      await Linking.openSettings().catch(() => {});
+      return;
+    }
+    const granted = await requestNotificationPermissions();
+    const updatedStatus = await getNotificationPermissionStatus();
+    setNotifPermission(updatedStatus);
+    if (granted) {
+      setToastMessage('Włączono powiadomienia systemowe');
+    } else if (updatedStatus === 'denied') {
+      await Linking.openSettings().catch(() => {});
+    }
+  };
+
   const handleToggleSync = async (enabled: boolean) => {
-    if (enabled && !isExpoGo) {
+    if (enabled && !isExpoGo && Platform.OS !== 'web') {
       const granted = await requestNotificationPermissions();
+      const updatedStatus = await getNotificationPermissionStatus();
+      setNotifPermission(updatedStatus);
       if (!granted) {
         Alert.alert(
           'Brak uprawnień',
-          'Aplikacja wymaga uprawnień do powiadomień, aby informować Cię o nowych wiadomościach i ocenach w tle.'
+          'Włącz powiadomienia dla Ligmusa w ustawieniach telefonu.',
+          [
+            { text: 'Anuluj', style: 'cancel' },
+            { text: 'Ustawienia', onPress: () => void Linking.openSettings() },
+          ]
         );
         return;
       }
     }
-    const updated = { ...syncSettings, enabled };
-    setSyncSettings(updated);
-    await saveSyncSettings(updated);
+    await persistSyncSettings({ ...syncSettings, enabled });
   };
 
   const handleChangeInterval = async (intervalMinutes: number) => {
-    const updated = { ...syncSettings, intervalMinutes };
-    setSyncSettings(updated);
-    await saveSyncSettings(updated);
+    setIntervalMinHint(false);
+    await persistSyncSettings({
+      ...syncSettings,
+      intervalMinutes: clampSyncInterval(intervalMinutes),
+    });
   };
 
-  const handleToggleSmartHours = async (smartHoursEnabled: boolean) => {
-    const updated = { ...syncSettings, smartHoursEnabled };
-    setSyncSettings(updated);
-    await saveSyncSettings(updated);
+  const handleCustomIntervalCommit = async () => {
+    const parsed = parseInt(customIntervalText.replace(/[^0-9]/g, ''), 10);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setCustomIntervalText(String(syncSettings.intervalMinutes));
+      setIntervalMinHint(false);
+      return;
+    }
+    const wasBelowMin = parsed < MIN_SYNC_INTERVAL_MINUTES;
+    setIntervalMinHint(wasBelowMin);
+    const clamped = clampSyncInterval(parsed);
+    await persistSyncSettings({ ...syncSettings, intervalMinutes: clamped });
+    if (wasBelowMin) {
+      setToastMessage(`Minimalny interwał systemu to ${MIN_SYNC_INTERVAL_MINUTES} min`);
+    }
+  };
+
+  const handleToggleQuietHours = async (quietHoursEnabled: boolean) => {
+    await persistSyncSettings({ ...syncSettings, quietHoursEnabled });
+  };
+
+  const handleTogglePauseWeekends = async (pauseWeekends: boolean) => {
+    await persistSyncSettings({ ...syncSettings, pauseWeekends });
+  };
+
+  const handleToggleCategory = async (key: keyof SyncCategoryPrefs) => {
+    await persistSyncSettings({
+      ...syncSettings,
+      categories: {
+        ...syncSettings.categories,
+        [key]: !syncSettings.categories[key],
+      },
+    });
+  };
+
+  const openQuietTimePicker = (target: 'start' | 'end') => {
+    const h = target === 'start' ? syncSettings.quietStartHour : syncSettings.quietEndHour;
+    const m = target === 'start' ? syncSettings.quietStartMinute : syncSettings.quietEndMinute;
+    setPickerHour(h);
+    setPickerMinute(m);
+    setPickerHourText(String(h).padStart(2, '0'));
+    setPickerMinuteText(String(m).padStart(2, '0'));
+    setTimePickerTarget(target);
+  };
+
+  const stepPickerHour = (delta: number) => {
+    const next = (pickerHour + delta + 24) % 24;
+    setPickerHour(next);
+    setPickerHourText(String(next).padStart(2, '0'));
+  };
+
+  const stepPickerMinute = (delta: number) => {
+    const next = (pickerMinute + delta + 60) % 60;
+    setPickerMinute(next);
+    setPickerMinuteText(String(next).padStart(2, '0'));
+  };
+
+  const commitPickerHourText = () => {
+    const parsed = parseInt(pickerHourText, 10);
+    const clamped = Number.isFinite(parsed) ? Math.min(Math.max(parsed, 0), 23) : pickerHour;
+    setPickerHour(clamped);
+    setPickerHourText(String(clamped).padStart(2, '0'));
+    return clamped;
+  };
+
+  const commitPickerMinuteText = () => {
+    const parsed = parseInt(pickerMinuteText, 10);
+    const clamped = Number.isFinite(parsed) ? Math.min(Math.max(parsed, 0), 59) : pickerMinute;
+    setPickerMinute(clamped);
+    setPickerMinuteText(String(clamped).padStart(2, '0'));
+    return clamped;
+  };
+
+  const handleSaveQuietTime = async () => {
+    if (!timePickerTarget) return;
+    const finalHour = commitPickerHourText();
+    const finalMinute = commitPickerMinuteText();
+    const patch =
+      timePickerTarget === 'start'
+        ? { quietStartHour: finalHour, quietStartMinute: finalMinute }
+        : { quietEndHour: finalHour, quietEndMinute: finalMinute };
+    setTimePickerTarget(null);
+    await persistSyncSettings({ ...syncSettings, ...patch });
+  };
+
+  const handleSendTestNotification = async () => {
+    if (testingNotif) return;
+    setTestingNotif(true);
+    try {
+      const res = await sendTestNotificationAsync();
+      const updatedStatus = await getNotificationPermissionStatus();
+      setNotifPermission(updatedStatus);
+      if (res.ok) {
+        setToastMessage('Wysłano testowe powiadomienie');
+      } else {
+        setToastMessage(res.error || 'Nie udało się wysłać powiadomienia');
+      }
+    } finally {
+      setTestingNotif(false);
+    }
+  };
+
+  const handleRunManualSync = async () => {
+    if (runningManualSync) return;
+    setRunningManualSync(true);
+    try {
+      const res = await runManualBackgroundSyncTestAsync();
+      setToastMessage(res.message);
+    } finally {
+      setRunningManualSync(false);
+    }
   };
 
   const handleClearCache = () => {
@@ -393,13 +605,14 @@ export default function SettingsScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
-      <View style={styles.header}>
+      <View style={[styles.header, isWideScreen && styles.headerWide]}>
         <Text style={styles.headerTitle}>Ustawienia</Text>
       </View>
 
       <ScrollView
         contentContainerStyle={[
           styles.container,
+          isWideScreen && styles.containerWide,
           { paddingBottom: Math.max(effectiveBottomInset + 28, 44) },
         ]}
         keyboardShouldPersistTaps="handled"
@@ -652,19 +865,37 @@ export default function SettingsScreen() {
               <Ionicons name="information-circle-outline" size={17} color="#38bdf8" />
               <Text style={styles.expoGoBannerDesc}>
                 {Platform.OS === 'ios'
-                  ? 'Tryb Expo Go — powiadomienia w tle aktywują się po zainstalowaniu aplikacji IPA.'
-                  : 'Tryb Expo Go — powiadomienia w tle aktywują się po zainstalowaniu aplikacji APK.'}
+                  ? 'Tryb Expo Go — powiadomienia w tle działają w aplikacji IPA.'
+                  : 'Tryb Expo Go — powiadomienia w tle działają w aplikacji APK.'}
               </Text>
             </View>
           )}
+
+          {!isExpoGo &&
+            Platform.OS !== 'web' &&
+            (notifPermission === 'denied' || notifPermission === 'undetermined') && (
+              <TouchableOpacity
+                activeOpacity={0.85}
+                onPress={handleRequestOrOpenNotifPermission}
+                style={styles.notifPermBanner}>
+                <Ionicons name="notifications-off-outline" size={17} color="#fbbf24" />
+                <Text style={styles.notifPermBannerText} numberOfLines={1}>
+                  {notifPermission === 'denied'
+                    ? 'Powiadomienia zablokowane w systemie'
+                    : 'Wymagana zgoda na powiadomienia'}
+                </Text>
+                <View style={styles.notifPermActionPill}>
+                  <Text style={styles.notifPermActionText}>
+                    {notifPermission === 'denied' ? 'Ustawienia' : 'Włącz'}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            )}
 
           <View style={styles.card}>
             <View style={styles.switchRow}>
               <View style={styles.switchTextCol}>
                 <Text style={styles.switchTitle}>Powiadomienia w tle</Text>
-                <Text style={styles.switchDesc}>
-                  Automatycznie sprawdza nowe wiadomości, oceny i zmiany w planie
-                </Text>
               </View>
               <Switch
                 value={syncSettings.enabled}
@@ -678,8 +909,28 @@ export default function SettingsScreen() {
               <>
                 <View style={styles.divider} />
 
+                {/* Custom refresh interval */}
                 <View style={styles.settingBlock}>
-                  <Text style={styles.settingLabel}>Częstotliwość sprawdzania</Text>
+                  <View style={styles.notifLabelRow}>
+                    <Text style={styles.settingLabel}>Częstotliwość</Text>
+                    <View style={styles.customIntervalBox}>
+                      <TextInput
+                        value={customIntervalText}
+                        onChangeText={(txt) =>
+                          setCustomIntervalText(txt.replace(/[^0-9]/g, '').slice(0, 4))
+                        }
+                        onEndEditing={handleCustomIntervalCommit}
+                        onSubmitEditing={handleCustomIntervalCommit}
+                        keyboardType="number-pad"
+                        returnKeyType="done"
+                        maxLength={4}
+                        style={styles.customIntervalInput}
+                        accessibilityLabel="Własny interwał w minutach"
+                      />
+                      <Text style={styles.customIntervalUnit}>min</Text>
+                    </View>
+                  </View>
+
                   <View style={styles.intervalOptionsRow}>
                     {[
                       { label: '15 min', val: 15 },
@@ -689,6 +940,7 @@ export default function SettingsScreen() {
                     ].map((opt) => (
                       <TouchableOpacity
                         key={opt.val}
+                        activeOpacity={0.8}
                         style={[
                           styles.intervalChip,
                           syncSettings.intervalMinutes === opt.val &&
@@ -706,23 +958,151 @@ export default function SettingsScreen() {
                       </TouchableOpacity>
                     ))}
                   </View>
+
+                  {intervalMinHint && (
+                    <Text style={styles.intervalHintText}>
+                      Min. {MIN_SYNC_INTERVAL_MINUTES} min (limit systemu Android / iOS)
+                    </Text>
+                  )}
                 </View>
 
                 <View style={styles.divider} />
 
-                <View style={styles.switchRow}>
-                  <View style={styles.switchTextCol}>
-                    <Text style={styles.switchTitle}>Smart Hours</Text>
-                    <Text style={styles.switchDesc}>
-                      Sprawdza tylko w dni nauki (Pn–Pt, 07:30–18:00), oszczędzając baterię w nocy i w weekendy
-                    </Text>
+                {/* Custom Quiet Hours */}
+                <View style={styles.settingBlock}>
+                  <View style={styles.switchRow}>
+                    <View style={styles.switchTextCol}>
+                      <Text style={styles.switchTitle}>Godziny ciszy</Text>
+                      <Text style={styles.switchDesc}>
+                        Brak odświeżania w wybranym przedziale
+                      </Text>
+                    </View>
+                    <Switch
+                      value={syncSettings.quietHoursEnabled}
+                      onValueChange={handleToggleQuietHours}
+                      thumbColor={syncSettings.quietHoursEnabled ? '#38bdf8' : '#94a3b8'}
+                      trackColor={{ false: '#334155', true: '#38bdf840' }}
+                    />
                   </View>
-                  <Switch
-                    value={syncSettings.smartHoursEnabled}
-                    onValueChange={handleToggleSmartHours}
-                    thumbColor={syncSettings.smartHoursEnabled ? '#38bdf8' : '#94a3b8'}
-                    trackColor={{ false: '#334155', true: '#38bdf840' }}
-                  />
+
+                  {syncSettings.quietHoursEnabled && (
+                    <View style={styles.quietTimeRow}>
+                      <TouchableOpacity
+                        activeOpacity={0.8}
+                        onPress={() => openQuietTimePicker('start')}
+                        style={styles.quietTimePill}>
+                        <Text style={styles.quietTimePillLabel}>Od</Text>
+                        <Text style={styles.quietTimePillValue}>
+                          {formatClockTime(
+                            syncSettings.quietStartHour,
+                            syncSettings.quietStartMinute
+                          )}
+                        </Text>
+                      </TouchableOpacity>
+
+                      <Ionicons name="arrow-forward" size={16} color="#64748b" />
+
+                      <TouchableOpacity
+                        activeOpacity={0.8}
+                        onPress={() => openQuietTimePicker('end')}
+                        style={styles.quietTimePill}>
+                        <Text style={styles.quietTimePillLabel}>Do</Text>
+                        <Text style={styles.quietTimePillValue}>
+                          {formatClockTime(
+                            syncSettings.quietEndHour,
+                            syncSettings.quietEndMinute
+                          )}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+
+                  <View style={styles.compactSwitchRow}>
+                    <View style={styles.compactSwitchLeft}>
+                      <Text style={styles.compactSwitchLabel}>Pauza w weekendy</Text>
+                      <Text style={styles.compactSwitchSub}>Sob–Nd</Text>
+                    </View>
+                    <Switch
+                      value={syncSettings.pauseWeekends}
+                      onValueChange={handleTogglePauseWeekends}
+                      thumbColor={syncSettings.pauseWeekends ? '#38bdf8' : '#94a3b8'}
+                      trackColor={{ false: '#334155', true: '#38bdf840' }}
+                    />
+                  </View>
+                </View>
+
+                <View style={styles.divider} />
+
+                {/* Per-Category Toggles */}
+                <View style={styles.settingBlock}>
+                  <Text style={styles.settingLabel}>Zakres</Text>
+                  <View style={styles.categoryPillsGrid}>
+                    {(
+                      [
+                        { key: 'messages', label: 'Wiadomości', icon: 'mail-outline' },
+                        { key: 'grades', label: 'Oceny', icon: 'ribbon-outline' },
+                        { key: 'timetable', label: 'Plan lekcji', icon: 'calendar-outline' },
+                        { key: 'attendance', label: 'Frekwencja', icon: 'checkmark-circle-outline' },
+                      ] as const
+                    ).map((cat) => {
+                      const active = syncSettings.categories[cat.key];
+                      return (
+                        <TouchableOpacity
+                          key={cat.key}
+                          activeOpacity={0.8}
+                          onPress={() => handleToggleCategory(cat.key)}
+                          style={[
+                            styles.categoryPill,
+                            active && styles.categoryPillActive,
+                          ]}>
+                          <Ionicons
+                            name={cat.icon}
+                            size={15}
+                            color={active ? '#38bdf8' : '#64748b'}
+                          />
+                          <Text
+                            style={[
+                              styles.categoryPillText,
+                              active && styles.categoryPillTextActive,
+                            ]}
+                            numberOfLines={1}>
+                            {cat.label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+
+                <View style={styles.divider} />
+
+                {/* Quick Test & Sync Controls */}
+                <View style={styles.notifActionsRow}>
+                  <TouchableOpacity
+                    activeOpacity={0.82}
+                    onPress={handleSendTestNotification}
+                    disabled={testingNotif}
+                    style={styles.notifActionBtn}>
+                    {testingNotif ? (
+                      <ActivityIndicator size="small" color="#38bdf8" />
+                    ) : (
+                      <Ionicons name="notifications-outline" size={15} color="#38bdf8" />
+                    )}
+                    <Text style={styles.notifActionBtnText}>Testuj</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    activeOpacity={0.82}
+                    onPress={handleRunManualSync}
+                    disabled={runningManualSync}
+                    style={styles.notifActionBtn}>
+                    {runningManualSync ? (
+                      <ActivityIndicator size="small" color="#38bdf8" />
+                    ) : (
+                      <Ionicons name="sync-outline" size={15} color="#38bdf8" />
+                    )}
+                    <Text style={styles.notifActionBtnText}>Sprawdź teraz</Text>
+                  </TouchableOpacity>
                 </View>
               </>
             )}
@@ -995,6 +1375,28 @@ export default function SettingsScreen() {
               <Text style={styles.actionText}>Sprawdź aktualizacje</Text>
               <Ionicons name="chevron-forward" size={18} color="#64748b" />
             </TouchableOpacity>
+
+            <View style={styles.divider} />
+
+            <TouchableOpacity
+              style={styles.actionRow}
+              activeOpacity={0.8}
+              onPress={() => {
+                setDiagLogs(getDiagnosticLogs());
+                setDiagModalVisible(true);
+              }}>
+              <Ionicons name="terminal-outline" size={20} color="#38bdf8" />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.actionTitle}>Logi diagnostyczne</Text>
+                <Text style={styles.actionSubText}>
+                  Podgląd zdarzeń sieciowych, logowania OAuth i błędów
+                </Text>
+              </View>
+              <View style={styles.diagCountBadge}>
+                <Text style={styles.diagCountBadgeText}>{diagLogs.length}</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color="#64748b" />
+            </TouchableOpacity>
           </View>
         </View>
 
@@ -1004,6 +1406,223 @@ export default function SettingsScreen() {
           <Text style={styles.logoutButtonText}>Wyloguj się z Librusa</Text>
         </TouchableOpacity>
       </ScrollView>
+
+      <Modal
+        visible={diagModalVisible}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setDiagModalVisible(false)}>
+        <View style={styles.diagModalBackdrop}>
+          <View
+            style={[
+              styles.diagModalSheet,
+              isWideScreen && styles.diagModalSheetWide,
+              { paddingBottom: Math.max(insets.bottom + 16, 20) },
+            ]}>
+            <View style={styles.diagModalHeader}>
+              <View style={styles.diagModalTitleRow}>
+                <Ionicons name="terminal-outline" size={20} color="#38bdf8" />
+                <Text style={styles.diagModalTitle}>Logi diagnostyczne</Text>
+                <View style={styles.diagCountBadge}>
+                  <Text style={styles.diagCountBadgeText}>{diagLogs.length}</Text>
+                </View>
+              </View>
+              <TouchableOpacity
+                onPress={() => setDiagModalVisible(false)}
+                hitSlop={10}
+                style={styles.diagModalCloseBtn}>
+                <Ionicons name="close" size={22} color="#94a3b8" />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.diagToolbar}>
+              <TouchableOpacity
+                style={[
+                  styles.diagCopyBtn,
+                  copiedLogs && styles.diagCopyBtnSuccess,
+                ]}
+                activeOpacity={0.85}
+                onPress={handleCopyDiagLogs}>
+                <Ionicons
+                  name={copiedLogs ? 'checkmark-circle-outline' : 'copy-outline'}
+                  size={16}
+                  color="#ffffff"
+                />
+                <Text style={styles.diagCopyBtnText}>
+                  {copiedLogs ? 'Skopiowano!' : 'Kopiuj logi'}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.diagClearBtn}
+                activeOpacity={0.8}
+                onPress={handleClearDiagLogs}>
+                <Ionicons name="trash-outline" size={16} color="#f87171" />
+                <Text style={styles.diagClearBtnText}>Wyczyść</Text>
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView
+              style={styles.diagLogsScroll}
+              contentContainerStyle={styles.diagLogsContent}
+              showsVerticalScrollIndicator>
+              {diagLogs.length === 0 ? (
+                <View style={styles.diagEmptyState}>
+                  <Ionicons name="document-text-outline" size={32} color="#475569" />
+                  <Text style={styles.diagEmptyTitle}>Brak zapisanych logów</Text>
+                  <Text style={styles.diagEmptyDesc}>
+                    Zdarzenia logowania, zapytania sieciowe i błędy pojawią się tutaj automatycznie.
+                  </Text>
+                </View>
+              ) : (
+                diagLogs.map((entry) => {
+                  const isError = entry.level === 'error';
+                  const isWarn = entry.level === 'warn';
+                  const badgeBg = isError
+                    ? 'rgba(239, 68, 68, 0.18)'
+                    : isWarn
+                      ? 'rgba(245, 158, 11, 0.18)'
+                      : 'rgba(56, 189, 248, 0.16)';
+                  const badgeBorder = isError
+                    ? 'rgba(239, 68, 68, 0.45)'
+                    : isWarn
+                      ? 'rgba(245, 158, 11, 0.45)'
+                      : 'rgba(56, 189, 248, 0.4)';
+                  const badgeColor = isError
+                    ? '#f87171'
+                    : isWarn
+                      ? '#fbbf24'
+                      : '#38bdf8';
+
+                  return (
+                    <View key={entry.id} style={styles.diagEntryCard}>
+                      <View style={styles.diagEntryTopRow}>
+                        <View
+                          style={[
+                            styles.diagLevelBadge,
+                            {
+                              backgroundColor: badgeBg,
+                              borderColor: badgeBorder,
+                            },
+                          ]}>
+                          <Text
+                            style={[styles.diagLevelBadgeText, { color: badgeColor }]}>
+                            {entry.level.toUpperCase()}
+                          </Text>
+                        </View>
+                        <Text style={styles.diagEntryTag}>{entry.tag}</Text>
+                        <Text style={styles.diagEntryTimestamp}>{entry.timestamp}</Text>
+                      </View>
+                      <Text style={styles.diagEntryMessage} selectable>
+                        {entry.message}
+                      </Text>
+                      {entry.details ? (
+                        <Text style={styles.diagEntryDetails} selectable>
+                          {entry.details}
+                        </Text>
+                      ) : null}
+                    </View>
+                  );
+                })
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Quiet Hours Time Picker Modal */}
+      <Modal
+        visible={timePickerTarget !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setTimePickerTarget(null)}>
+        <View style={styles.timePickerOverlay}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setTimePickerTarget(null)}
+          />
+          <View style={[styles.timePickerSheet, isWideScreen && styles.timePickerSheetWide]}>
+            <View style={styles.timePickerHeader}>
+              <Text style={styles.timePickerTitle}>
+                {timePickerTarget === 'start' ? 'Cisza od' : 'Cisza do'}
+              </Text>
+              <TouchableOpacity
+                activeOpacity={0.8}
+                onPress={() => setTimePickerTarget(null)}
+                style={styles.diagModalCloseBtn}>
+                <Ionicons name="close" size={18} color="#94a3b8" />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.timePickerDisplayRow}>
+              {/* Hour stepper & direct input */}
+              <View style={styles.timeStepperCol}>
+                <Text style={styles.timeColCaption}>Godzina</Text>
+                <TouchableOpacity
+                  activeOpacity={0.75}
+                  onPress={() => stepPickerHour(1)}
+                  style={styles.timeStepBtn}>
+                  <Ionicons name="chevron-up" size={20} color="#e2e8f0" />
+                </TouchableOpacity>
+                <TextInput
+                  value={pickerHourText}
+                  onChangeText={(txt) => setPickerHourText(txt.replace(/[^0-9]/g, '').slice(0, 2))}
+                  onBlur={commitPickerHourText}
+                  onEndEditing={commitPickerHourText}
+                  keyboardType="number-pad"
+                  maxLength={2}
+                  selectTextOnFocus
+                  style={styles.timeStepInput}
+                  accessibilityLabel="Godzina"
+                />
+                <TouchableOpacity
+                  activeOpacity={0.75}
+                  onPress={() => stepPickerHour(-1)}
+                  style={styles.timeStepBtn}>
+                  <Ionicons name="chevron-down" size={20} color="#e2e8f0" />
+                </TouchableOpacity>
+              </View>
+
+              <Text style={styles.timePickerColon}>:</Text>
+
+              {/* Minute stepper (5-min increments) & direct input */}
+              <View style={styles.timeStepperCol}>
+                <Text style={styles.timeColCaption}>Minuta</Text>
+                <TouchableOpacity
+                  activeOpacity={0.75}
+                  onPress={() => stepPickerMinute(5)}
+                  style={styles.timeStepBtn}>
+                  <Ionicons name="chevron-up" size={20} color="#e2e8f0" />
+                </TouchableOpacity>
+                <TextInput
+                  value={pickerMinuteText}
+                  onChangeText={(txt) => setPickerMinuteText(txt.replace(/[^0-9]/g, '').slice(0, 2))}
+                  onBlur={commitPickerMinuteText}
+                  onEndEditing={commitPickerMinuteText}
+                  keyboardType="number-pad"
+                  maxLength={2}
+                  selectTextOnFocus
+                  style={styles.timeStepInput}
+                  accessibilityLabel="Minuta"
+                />
+                <TouchableOpacity
+                  activeOpacity={0.75}
+                  onPress={() => stepPickerMinute(-5)}
+                  style={styles.timeStepBtn}>
+                  <Ionicons name="chevron-down" size={20} color="#e2e8f0" />
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={handleSaveQuietTime}
+              style={styles.timePickerSaveBtn}>
+              <Text style={styles.timePickerSaveText}>Zapisz</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
 
       <UpdateModal
         visible={Boolean(updateModalInfo)}
@@ -1030,6 +1649,11 @@ const styles = StyleSheet.create({
     paddingTop: 12,
     paddingBottom: 6,
   },
+  headerWide: {
+    maxWidth: 760,
+    width: '100%',
+    alignSelf: 'center',
+  },
   headerTitle: {
     fontSize: 24,
     fontWeight: '700',
@@ -1039,6 +1663,11 @@ const styles = StyleSheet.create({
     padding: 18,
     gap: 18,
     paddingBottom: 40,
+  },
+  containerWide: {
+    maxWidth: 760,
+    width: '100%',
+    alignSelf: 'center',
   },
   card: {
     backgroundColor: '#1e293b',
@@ -1430,6 +2059,260 @@ const styles = StyleSheet.create({
     color: '#cbd5e1',
     lineHeight: 15,
   },
+  notifPermBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(245, 158, 11, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(245, 158, 11, 0.42)',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  notifPermBannerText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: '#fcd34d',
+  },
+  notifPermActionPill: {
+    backgroundColor: '#f59e0b',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  notifPermActionText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#0f172a',
+  },
+  notifLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  customIntervalBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#0f172a',
+    borderWidth: 1,
+    borderColor: '#334155',
+    borderRadius: 9,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    gap: 5,
+    flexShrink: 0,
+  },
+  customIntervalInput: {
+    width: 42,
+    color: '#f8fafc',
+    fontSize: 13.5,
+    fontWeight: '700',
+    textAlign: 'right',
+    paddingVertical: 0,
+  },
+  customIntervalUnit: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#64748b',
+  },
+  intervalHintText: {
+    fontSize: 11,
+    color: '#fbbf24',
+    fontWeight: '600',
+  },
+  quietTimeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 2,
+  },
+  quietTimePill: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#0f172a',
+    borderWidth: 1,
+    borderColor: '#334155',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  quietTimePillLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#64748b',
+  },
+  quietTimePillValue: {
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: '#f8fafc',
+  },
+  compactSwitchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 4,
+  },
+  compactSwitchLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  compactSwitchLabel: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: '#e2e8f0',
+  },
+  compactSwitchSub: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#64748b',
+  },
+  categoryPillsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  categoryPill: {
+    flexBasis: '48%',
+    flexGrow: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: '#0f172a',
+    borderWidth: 1,
+    borderColor: '#334155',
+    borderRadius: 10,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+  },
+  categoryPillActive: {
+    backgroundColor: 'rgba(56, 189, 248, 0.13)',
+    borderColor: '#38bdf8',
+  },
+  categoryPillText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: '#64748b',
+    flexShrink: 1,
+  },
+  categoryPillTextActive: {
+    color: '#e0f2fe',
+    fontWeight: '700',
+  },
+  notifActionsRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  notifActionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#0f172a',
+    borderWidth: 1,
+    borderColor: '#334155',
+    borderRadius: 10,
+    paddingVertical: 9,
+  },
+  notifActionBtnText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#e2e8f0',
+  },
+  timePickerOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(2, 6, 23, 0.72)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  timePickerSheet: {
+    width: '100%',
+    maxWidth: 320,
+    backgroundColor: '#1e293b',
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: '#334155',
+    padding: 18,
+    gap: 14,
+  },
+  timePickerSheetWide: {
+    maxWidth: 340,
+  },
+  timePickerHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  timePickerTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#f8fafc',
+  },
+  timePickerDisplayRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 14,
+  },
+  timeStepperCol: {
+    alignItems: 'center',
+    gap: 6,
+  },
+  timeColCaption: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#94a3b8',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+    marginBottom: 2,
+  },
+  timeStepBtn: {
+    width: 68,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: '#0f172a',
+    borderWidth: 1,
+    borderColor: '#334155',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  timeStepInput: {
+    width: 68,
+    height: 46,
+    borderRadius: 12,
+    backgroundColor: '#0f172a',
+    borderWidth: 1,
+    borderColor: '#334155',
+    fontSize: 28,
+    fontWeight: '800',
+    color: '#f8fafc',
+    textAlign: 'center',
+    paddingVertical: 0,
+  },
+  timePickerColon: {
+    fontSize: 28,
+    fontWeight: '800',
+    color: '#64748b',
+    marginTop: 18,
+  },
+  timePickerSaveBtn: {
+    backgroundColor: '#2563eb',
+    borderRadius: 11,
+    paddingVertical: 11,
+    alignItems: 'center',
+  },
+  timePickerSaveText: {
+    color: '#ffffff',
+    fontSize: 14,
+    fontWeight: '700',
+  },
   sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1443,5 +2326,181 @@ const styles = StyleSheet.create({
   },
   hiddenItemsList: {
     gap: 2,
+  },
+  diagCountBadge: {
+    backgroundColor: '#0f172a',
+    borderWidth: 1,
+    borderColor: '#334155',
+    borderRadius: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    minWidth: 26,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  diagCountBadgeText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#38bdf8',
+  },
+  diagModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(2, 6, 23, 0.78)',
+    justifyContent: 'flex-end',
+  },
+  diagModalSheet: {
+    backgroundColor: '#0f172a',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderTopWidth: 1,
+    borderColor: '#334155',
+    maxHeight: '86%',
+    minHeight: '55%',
+    paddingTop: 16,
+    paddingHorizontal: 16,
+    gap: 12,
+  },
+  diagModalSheetWide: {
+    maxWidth: 680,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  diagModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  diagModalTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  diagModalTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: '#f8fafc',
+  },
+  diagModalCloseBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#1e293b',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  diagToolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  diagCopyBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#2563eb',
+    paddingVertical: 10,
+    borderRadius: 12,
+  },
+  diagCopyBtnSuccess: {
+    backgroundColor: '#059669',
+  },
+  diagCopyBtnText: {
+    color: '#ffffff',
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  diagClearBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(239, 68, 68, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(239, 68, 68, 0.35)',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 12,
+  },
+  diagClearBtnText: {
+    color: '#f87171',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  diagLogsScroll: {
+    flex: 1,
+  },
+  diagLogsContent: {
+    gap: 8,
+    paddingBottom: 12,
+  },
+  diagEmptyState: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 48,
+    paddingHorizontal: 24,
+    gap: 8,
+  },
+  diagEmptyTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#cbd5e1',
+  },
+  diagEmptyDesc: {
+    fontSize: 12.5,
+    color: '#64748b',
+    textAlign: 'center',
+    lineHeight: 18,
+  },
+  diagEntryCard: {
+    backgroundColor: '#1e293b',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#334155',
+    padding: 11,
+    gap: 5,
+  },
+  diagEntryTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  diagLevelBadge: {
+    borderWidth: 1,
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+  },
+  diagLevelBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+  },
+  diagEntryTag: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#e2e8f0',
+  },
+  diagEntryTimestamp: {
+    fontSize: 11,
+    color: '#64748b',
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+  },
+  diagEntryMessage: {
+    fontSize: 12.5,
+    color: '#f1f5f9',
+    lineHeight: 17,
+  },
+  diagEntryDetails: {
+    fontSize: 11.5,
+    color: '#94a3b8',
+    backgroundColor: '#0f172a',
+    borderRadius: 8,
+    padding: 8,
+    marginTop: 2,
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
   },
 });
