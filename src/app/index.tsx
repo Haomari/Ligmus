@@ -10,7 +10,8 @@ import {
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useCurrentDate } from '@/hooks/useCurrentDate';
 import { useLibrus } from '@/context/LibrusContext';
 import {
   ActivityEventCard,
@@ -162,6 +163,13 @@ export default function HomeScreen() {
   const [activityModalVisible, setActivityModalVisible] = useState(false);
   const [freeDayModalTarget, setFreeDayModalTarget] =
     useState<FreeDayModalTarget | null>(null);
+  const { nowMinuteKey, refreshClock } = useCurrentDate();
+
+  useFocusEffect(
+    useCallback(() => {
+      refreshClock();
+    }, [refreshClock])
+  );
 
   React.useEffect(() => {
     if (!isLoading && !isAuthenticated) {
@@ -169,10 +177,10 @@ export default function HomeScreen() {
     }
   }, [isLoading, isAuthenticated, router]);
 
-  const { nextLesson, nextLessonDate } = useMemo(
-    () => findNextLesson(weeks, timetable),
-    [weeks, timetable]
-  );
+  const { nextLesson, nextLessonDate } = useMemo(() => {
+    void nowMinuteKey;
+    return findNextLesson(weeks, timetable);
+  }, [weeks, timetable, nowMinuteKey]);
 
   const attendanceColor = useMemo(() => {
     const pct = attendanceStats?.percent;
@@ -237,7 +245,10 @@ export default function HomeScreen() {
         refreshControl={
           <RefreshControl
             refreshing={isLoading || isRefreshing}
-            onRefresh={refreshData}
+            onRefresh={() => {
+              refreshClock();
+              refreshData();
+            }}
             tintColor="#3b82f6"
           />
         }>

@@ -6,6 +6,14 @@ const MARKER_START = '# --- LIGMUS R8 KEEP RULES START ---';
 const MARKER_END = '# --- LIGMUS R8 KEEP RULES END ---';
 
 const PROGUARD_RULES_BLOCK = `${MARKER_START}
+# Keep Expo autolinked package/module lists (loaded reflectively via Class.forName in TaskServiceProviderHelper & ExpoModulesHelper)
+-keep class expo.modules.ExpoModulesPackageList { *; }
+-keep class inline.modules.ExpoInlineModulesList { *; }
+-keep class * implements expo.modules.core.interfaces.Package { *; }
+-keep class * implements expo.modules.interfaces.taskManager.TaskServiceProviderInterface { *; }
+-keep class * implements expo.modules.interfaces.taskManager.TaskConsumerInterface { *; }
+-keep class expo.modules.interfaces.taskManager.** { *; }
+
 # Keep Expo Headless App Loader (loaded reflectively via Class.forName in AppLoaderProvider)
 -keep class expo.modules.adapters.react.apploader.** { *; }
 -keep class expo.modules.apploader.** { *; }

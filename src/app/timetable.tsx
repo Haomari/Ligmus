@@ -14,8 +14,9 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useLocalSearchParams } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useLibrus } from '@/context/LibrusContext';
+import { useCurrentDate } from '@/hooks/useCurrentDate';
 import { DaySchedule, TerminarzEvent, TimetableLesson } from '@/types/librus';
 import {
   addDays,
@@ -78,8 +79,11 @@ export default function TimetableScreen() {
     refreshData,
   } = useLibrus();
 
-  const todayIso = useMemo(() => toISODate(new Date()), []);
-  const initialSchoolDate = useMemo(() => getInitialSchoolDate(new Date()), []);
+  const { todayIso, refreshClock } = useCurrentDate();
+  const initialSchoolDate = useMemo(
+    () => getInitialSchoolDate(parseISODate(todayIso)),
+    [todayIso]
+  );
   const initialWeekStart = useMemo(
     () => toISODate(getMonday(initialSchoolDate)),
     [initialSchoolDate]
@@ -98,6 +102,7 @@ export default function TimetableScreen() {
 
   const pagerRef = useRef<FlatList<DaySchedule>>(null);
   const selectedDayIndexRef = useRef<number>(initialDayIndex);
+  const prevTodayIsoRef = useRef<string>(todayIso);
   const isProgrammaticScrollRef = useRef<boolean>(false);
   const programmaticTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const openSeqRef = useRef<number>(0);
@@ -144,6 +149,23 @@ export default function TimetableScreen() {
     },
     [SCREEN_WIDTH]
   );
+
+  // Re-sync current calendar date whenever the Timetable tab regains focus
+  useFocusEffect(
+    useCallback(() => {
+      refreshClock();
+    }, [refreshClock])
+  );
+
+  // When the calendar day rolls over while the app stays alive in memory (e.g. Thu -> Fri overnight),
+  // automatically advance the active week/day to the new "today" instead of staying stuck on yesterday.
+  useEffect(() => {
+    if (prevTodayIsoRef.current === todayIso) return;
+    prevTodayIsoRef.current = todayIso;
+    setModalTarget(null);
+    setActiveWeekStart(initialWeekStart);
+    selectDay(initialDayIndex, false);
+  }, [todayIso, initialWeekStart, initialDayIndex, selectDay]);
 
   // Support deep-linking from "Ostatnia aktywność" and "Najbliższa lekcja" via /timetable?date=YYYY-MM-DD&jumpTs=...
   useEffect(() => {
@@ -397,8 +419,13 @@ export default function TimetableScreen() {
   };
 
   const handleRefresh = async () => {
+    const latest = refreshClock();
+    const weekToLoad =
+      latest.todayIso !== todayIso
+        ? toISODate(getMonday(getInitialSchoolDate(parseISODate(latest.todayIso))))
+        : activeWeekStart;
     setIsFetchingWeek(true);
-    await Promise.all([refreshData(), loadWeek(activeWeekStart, true)]);
+    await Promise.all([refreshData(), loadWeek(weekToLoad, true)]);
     setIsFetchingWeek(false);
   };
 

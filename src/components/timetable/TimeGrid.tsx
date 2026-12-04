@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AppState,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -77,8 +78,16 @@ export const TimeGrid: React.FC<TimeGridProps> = ({
       setNowMinutes(now.getHours() * 60 + now.getMinutes());
     };
     updateNow();
-    const timer = setInterval(updateNow, 60 * 1000);
-    return () => clearInterval(timer);
+    const timer = setInterval(updateNow, 30 * 1000);
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        updateNow();
+      }
+    });
+    return () => {
+      clearInterval(timer);
+      appStateSub.remove();
+    };
   }, [isToday]);
 
   const { gridStartMin, gridEndMin, hours } = useMemo(() => {

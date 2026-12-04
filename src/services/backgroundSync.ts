@@ -33,7 +33,9 @@ export const BACKGROUND_SYNC_TASK = 'LIGMUS_BACKGROUND_SYNC_TASK_V2';
 const LEGACY_BACKGROUND_SYNC_TASK = 'LIGMUS_BACKGROUND_SYNC_TASK';
 const SETTINGS_KEY = 'ligmus_sync_settings';
 const LAST_REGISTERED_INTERVAL_KEY = 'ligmus_sync_registered_interval_v2';
+const LAST_REGISTERED_REVISION_KEY = 'ligmus_sync_registered_revision';
 const GRADES_CACHE_KEY = 'ligmus_grades_cache';
+const CURRENT_REGISTRATION_REVISION = `v3-${Constants.expoConfig?.version ?? '1.1.1-beta.2'}`;
 
 export const MIN_SYNC_INTERVAL_MINUTES = 15;
 export const MAX_SYNC_INTERVAL_MINUTES = 1440;
@@ -410,8 +412,15 @@ export async function registerBackgroundSyncAsync(
     const isRegistered = await TaskManager.isTaskRegisteredAsync(BACKGROUND_SYNC_TASK);
     const prevIntervalRaw = await getSettingItem(LAST_REGISTERED_INTERVAL_KEY);
     const prevInterval = prevIntervalRaw ? Number(prevIntervalRaw) : null;
+    const prevRevision = await getSettingItem(LAST_REGISTERED_REVISION_KEY);
+    const needsRevisionHeal = prevRevision !== CURRENT_REGISTRATION_REVISION;
 
-    if (isRegistered && !forceReplace && prevInterval === clampedMinutes) {
+    if (
+      isRegistered &&
+      !forceReplace &&
+      !needsRevisionHeal &&
+      prevInterval === clampedMinutes
+    ) {
       return true;
     }
 
@@ -423,10 +432,11 @@ export async function registerBackgroundSyncAsync(
       minimumInterval: clampedMinutes,
     });
     await setSettingItem(LAST_REGISTERED_INTERVAL_KEY, String(clampedMinutes));
+    await setSettingItem(LAST_REGISTERED_REVISION_KEY, CURRENT_REGISTRATION_REVISION);
     logInfo(
       'SmartSync',
       `Zarejestrowano synchronizację w tle (WorkManager/BGTask)`,
-      `interval=${clampedMinutes}min, forceReplace=${forceReplace}`
+      `interval=${clampedMinutes}min, forceReplace=${forceReplace}, rev=${CURRENT_REGISTRATION_REVISION}`
     );
     return true;
   } catch (error) {
@@ -473,6 +483,7 @@ export async function unregisterBackgroundSyncAsync(): Promise<void> {
       logInfo('SmartSync', 'Wyłączono synchronizację w tle');
     }
     await deleteSettingItem(LAST_REGISTERED_INTERVAL_KEY);
+    await deleteSettingItem(LAST_REGISTERED_REVISION_KEY);
   } catch {
     // Ignore unregister errors
   }
@@ -704,6 +715,12 @@ export async function executeSmartSync(options: ExecuteSmartSyncOptions = {}): P
 
   isSmartSyncRunning = true;
   const startedAt = Date.now();
+  const triggerSource = options.isManualTest ? 'manual' : 'background-worker';
+  logInfo(
+    'SmartSync',
+    `Start synchronizacji (${triggerSource})`,
+    `appState=${AppState.currentState}`
+  );
   try {
     const settings = await getSyncSettings();
     if (!settings.enabled && !options.isManualTest) {
@@ -846,6 +863,7 @@ export async function executeSmartSync(options: ExecuteSmartSyncOptions = {}): P
             }
           }
 
+          const forceForeground = Boolean(options.isManualTest);
           if (newUnread.length > 0 && categories.messages && shouldNotifyUser && Notifications) {
             if (newUnread.length <= 2) {
               for (const msg of newUnread) {
@@ -853,7 +871,7 @@ export async function executeSmartSync(options: ExecuteSmartSyncOptions = {}): P
                   content: {
                     title: `Nowa wiadomość: ${msg.sender}`,
                     body: msg.subject,
-                    data: { url: '/messages' },
+                    data: { url: '/messages', forceForeground },
                     sound: 'default',
                   },
                   trigger: Platform.OS === 'android' ? { channelId: 'librus-messages' } : null,
@@ -870,7 +888,7 @@ export async function executeSmartSync(options: ExecuteSmartSyncOptions = {}): P
                 content: {
                   title: `Nowe wiadomości (${newUnread.length})`,
                   body: `Od: ${senders}${extra}`,
-                  data: { url: '/messages' },
+                  data: { url: '/messages', forceForeground },
                   sound: 'default',
                 },
                 trigger: Platform.OS === 'android' ? { channelId: 'librus-messages' } : null,
@@ -933,6 +951,7 @@ export async function executeSmartSync(options: ExecuteSmartSyncOptions = {}): P
           }
         }
 
+        const forceForeground = Boolean(options.isManualTest);
         if (newGrades.length > 0 && categories.grades && shouldNotifyUser && Notifications) {
           if (newGrades.length === 1) {
             const { subjectName, grade } = newGrades[0];
@@ -940,7 +959,7 @@ export async function executeSmartSync(options: ExecuteSmartSyncOptions = {}): P
               content: {
                 title: `Nowa ocena: ${subjectName} - ${grade.value}`,
                 body: `${grade.category} (waga ${grade.weight})${grade.comment ? ' • ' + grade.comment : ''}`,
-                data: { url: '/grades' },
+                data: { url: '/grades', forceForeground },
                 sound: 'default',
               },
               trigger: Platform.OS === 'android' ? { channelId: 'librus-grades' } : null,
@@ -957,7 +976,7 @@ export async function executeSmartSync(options: ExecuteSmartSyncOptions = {}): P
               content: {
                 title: `Nowe oceny (${newGrades.length})`,
                 body: `${summary}${extra}`,
-                data: { url: '/grades' },
+                data: { url: '/grades', forceForeground },
                 sound: 'default',
               },
               trigger: Platform.OS === 'android' ? { channelId: 'librus-grades' } : null,
@@ -992,6 +1011,7 @@ export async function executeSmartSync(options: ExecuteSmartSyncOptions = {}): P
           notifiedAttendanceSet.add(m.id);
         }
 
+        const forceForeground = Boolean(options.isManualTest);
         if (newAlertMarks.length > 0 && categories.attendance && shouldNotifyUser && Notifications) {
           for (const mark of newAlertMarks.slice(0, 3)) {
             const label = mark.kind === 'late' ? 'Spóźnienie' : 'Nieobecność';
@@ -1001,7 +1021,7 @@ export async function executeSmartSync(options: ExecuteSmartSyncOptions = {}): P
               content: {
                 title: `${label}: ${subj}${lessonLabel ? ` (${lessonLabel})` : ''}`,
                 body: `${mark.name}${mark.date ? ' • ' + mark.date : ''}`,
-                data: { url: '/timetable' },
+                data: { url: '/timetable', forceForeground },
                 sound: 'default',
               },
               trigger: Platform.OS === 'android' ? { channelId: 'librus-timetable' } : null,
@@ -1043,7 +1063,7 @@ export async function executeSmartSync(options: ExecuteSmartSyncOptions = {}): P
                 content: {
                   title: `Odwołana lekcja: ${lesson.subject} (${dayWord}, ${lesson.hourNumber}. lekcja)`,
                   body: `${lesson.startTime}–${lesson.endTime}${lesson.teacher ? ' • ' + lesson.teacher : ''}`,
-                  data: { url: '/timetable' },
+                  data: { url: '/timetable', forceForeground: Boolean(options.isManualTest) },
                   sound: 'default',
                 },
                 trigger: Platform.OS === 'android' ? { channelId: 'librus-timetable' } : null,
@@ -1060,7 +1080,7 @@ export async function executeSmartSync(options: ExecuteSmartSyncOptions = {}): P
                 content: {
                   title: `${kindTitle}: ${lesson.subject} (${dayWord}, ${lesson.hourNumber}. lekcja)`,
                   body: `${lesson.startTime}–${lesson.endTime}${lesson.classroom ? ' • s. ' + lesson.classroom : ''}${lesson.teacher ? ' • ' + lesson.teacher : ''}`,
-                  data: { url: '/timetable' },
+                  data: { url: '/timetable', forceForeground: Boolean(options.isManualTest) },
                   sound: 'default',
                 },
                 trigger: Platform.OS === 'android' ? { channelId: 'librus-timetable' } : null,
@@ -1110,7 +1130,7 @@ export async function executeSmartSync(options: ExecuteSmartSyncOptions = {}): P
     const elapsedMs = Date.now() - startedAt;
     logInfo(
       'SmartSync',
-      `Synchronizacja zakończona (${elapsedMs} ms)`,
+      `Synchronizacja zakończona (${elapsedMs} ms, ${triggerSource})`,
       `powiadomienia=${notificationsSent}, stan=${AppState.currentState}`
     );
 
