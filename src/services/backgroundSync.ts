@@ -35,7 +35,7 @@ const SETTINGS_KEY = 'ligmus_sync_settings';
 const LAST_REGISTERED_INTERVAL_KEY = 'ligmus_sync_registered_interval_v2';
 const LAST_REGISTERED_REVISION_KEY = 'ligmus_sync_registered_revision';
 const GRADES_CACHE_KEY = 'ligmus_grades_cache';
-const CURRENT_REGISTRATION_REVISION = `v3-${Constants.expoConfig?.version ?? '1.1.1-beta.2'}`;
+const CURRENT_REGISTRATION_REVISION = `v4-${Constants.expoConfig?.version ?? '1.1.1-beta.3'}`;
 
 export const MIN_SYNC_INTERVAL_MINUTES = 15;
 export const MAX_SYNC_INTERVAL_MINUTES = 1440;
@@ -104,6 +104,7 @@ export interface ExecuteSmartSyncOptions {
 }
 
 let isSmartSyncRunning = false;
+let isBackgroundSyncInitialized = false;
 const handledNotificationIds = new Set<string>();
 const webSettingsMemory = new Map<string, string>();
 let didPromptStartupPermission = false;
@@ -1167,7 +1168,8 @@ export const executeGradesSync = executeSmartSync;
  * Initialize foreground notification handler and background task definition at module scope
  */
 export function initBackgroundSync(): void {
-  if (isExpoGo || Platform.OS === 'web') return;
+  if (isExpoGo || Platform.OS === 'web' || isBackgroundSyncInitialized) return;
+  isBackgroundSyncInitialized = true;
   try {
     const Notifications = getNotifications();
     if (Notifications) {
@@ -1193,9 +1195,18 @@ export function initBackgroundSync(): void {
       TaskManager.defineTask(BACKGROUND_SYNC_TASK, async () => {
         return await executeSmartSync();
       });
+      if (AppState.currentState !== 'active') {
+        logInfo(
+          'SmartSync',
+          'Zainicjalizowano zadanie w tle (headless entry)',
+          `appState=${AppState.currentState}`
+        );
+      }
     }
   } catch (e) {
+    isBackgroundSyncInitialized = false;
     console.warn('[SmartSync] initBackgroundSync warning:', e);
+    logWarn('SmartSync', 'Błąd inicjalizacji zadania w tle', String(e));
   }
 }
 
