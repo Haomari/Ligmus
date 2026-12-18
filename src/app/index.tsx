@@ -273,14 +273,6 @@ export default function HomeScreen() {
         <View style={isWideScreen ? styles.topRowWide : styles.topStack}>
           {/* Frekwencja % Tile */}
           <View style={[styles.section, isWideScreen && styles.topColWide]}>
-            {isWideScreen && (
-              <View style={styles.sectionHeader}>
-                <Text style={styles.sectionTitle}>Frekwencja</Text>
-                <TouchableOpacity onPress={() => router.push('/attendance' as any)}>
-                  <Text style={styles.seeAllText}>Szczegóły →</Text>
-                </TouchableOpacity>
-              </View>
-            )}
             <TouchableOpacity
               activeOpacity={0.85}
               onPress={() => router.push('/attendance' as any)}
@@ -386,7 +378,7 @@ export default function HomeScreen() {
                       isCompactPhone && styles.statBoxLabelCompact,
                     ]}
                     numberOfLines={1}>
-                    Obecności
+                    {isCompactPhone || isWideScreen ? 'Obec.' : 'Obecności'}
                   </Text>
                 </View>
 
@@ -404,7 +396,7 @@ export default function HomeScreen() {
                       isCompactPhone && styles.statBoxLabelCompact,
                     ]}
                     numberOfLines={1}>
-                    {isCompactPhone ? 'Nieob.' : 'Nieobecności'}
+                    {isCompactPhone || isWideScreen ? 'Nieob.' : 'Nieobecności'}
                   </Text>
                 </View>
 
@@ -440,7 +432,7 @@ export default function HomeScreen() {
                       isCompactPhone && styles.statBoxLabelCompact,
                     ]}
                     numberOfLines={1}>
-                    Spóźnienia
+                    {isCompactPhone || isWideScreen ? 'Spóź.' : 'Spóźnienia'}
                   </Text>
                 </View>
               </View>
@@ -451,12 +443,14 @@ export default function HomeScreen() {
 
           {/* Next Lesson Card */}
           <View style={[styles.section, isWideScreen && styles.topColWide]}>
-            <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>Najbliższa lekcja</Text>
-              <TouchableOpacity onPress={() => router.push('/timetable' as any)}>
-                <Text style={styles.seeAllText}>Cały plan →</Text>
-              </TouchableOpacity>
-            </View>
+            {!isWideScreen && (
+              <View style={styles.sectionHeader}>
+                <Text style={styles.sectionTitle}>Najbliższa lekcja</Text>
+                <TouchableOpacity onPress={() => router.push('/timetable' as any)}>
+                  <Text style={styles.seeAllText}>Cały plan →</Text>
+                </TouchableOpacity>
+              </View>
+            )}
 
             {nextLesson ? (
               <TouchableOpacity
@@ -474,51 +468,66 @@ export default function HomeScreen() {
                 }
                 style={[
                   styles.card,
-                  styles.lessonCard,
+                  isWideScreen ? styles.lessonCardWide : styles.lessonCard,
                   isWideScreen && styles.topCardWide,
                 ]}>
-                <View style={styles.lessonTimeCol}>
-                  <Text style={styles.lessonHour}>Lekcja {nextLesson.hourNumber}</Text>
-                  <Text style={styles.lessonTime}>
-                    {nextLesson.startTime && nextLesson.endTime
-                      ? `${nextLesson.startTime}–${nextLesson.endTime}`
-                      : nextLesson.timeSpan}
-                  </Text>
-                </View>
-                <View style={styles.lessonDivider} />
-                <View style={styles.lessonInfoCol}>
-                  <View style={styles.lessonTitleRow}>
-                    <Text style={styles.lessonSubject} numberOfLines={1}>
-                      {nextLesson.subject}
-                    </Text>
-                    {nextLesson.isSubstitution ? (
-                      <View style={styles.subBadge}>
-                        <Text style={styles.subBadgeText}>Zastępstwo</Text>
-                      </View>
-                    ) : nextLessonPrimaryEvent ? (
-                      <View
-                        style={[
-                          styles.subBadge,
-                          {
-                            backgroundColor: `${getTerminarzColor(nextLessonPrimaryEvent.category)}1F`,
-                            borderColor: `${getTerminarzColor(nextLessonPrimaryEvent.category)}66`,
-                          },
-                        ]}>
-                        <Text
-                          style={[
-                            styles.subBadgeText,
-                            { color: getTerminarzColor(nextLessonPrimaryEvent.category) },
-                          ]}>
-                          {nextLessonPrimaryEvent.shortLabel}
-                        </Text>
-                      </View>
-                    ) : null}
+                {isWideScreen && (
+                  <View style={styles.cardInternalHeaderRow}>
+                    <View style={styles.attendanceLabelRow}>
+                      <Ionicons name="time-outline" size={18} color="#38bdf8" />
+                      <Text style={styles.attendanceTitle}>Najbliższa lekcja</Text>
+                    </View>
+                    <TouchableOpacity
+                      onPress={() => router.push('/timetable' as any)}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                      <Text style={styles.seeAllText}>Cały plan →</Text>
+                    </TouchableOpacity>
                   </View>
-                  <Text style={styles.lessonMeta} numberOfLines={1}>
-                    {nextLesson.classroom ? `s. ${nextLesson.classroom}` : ''}
-                    {nextLesson.classroom && nextLesson.teacher ? ' • ' : ''}
-                    {nextLesson.teacher}
-                  </Text>
+                )}
+                <View style={isWideScreen ? styles.lessonCardWideBody : styles.lessonCardInlineBody}>
+                  <View style={styles.lessonTimeCol}>
+                    <Text style={styles.lessonHour}>Lekcja {nextLesson.hourNumber}</Text>
+                    <Text style={styles.lessonTime}>
+                      {nextLesson.startTime && nextLesson.endTime
+                        ? `${nextLesson.startTime}–${nextLesson.endTime}`
+                        : nextLesson.timeSpan}
+                    </Text>
+                  </View>
+                  <View style={styles.lessonDivider} />
+                  <View style={styles.lessonInfoCol}>
+                    <View style={styles.lessonTitleRow}>
+                      <Text style={styles.lessonSubject} numberOfLines={1}>
+                        {nextLesson.subject}
+                      </Text>
+                      {nextLesson.isSubstitution ? (
+                        <View style={styles.subBadge}>
+                          <Text style={styles.subBadgeText}>Zastępstwo</Text>
+                        </View>
+                      ) : nextLessonPrimaryEvent ? (
+                        <View
+                          style={[
+                            styles.subBadge,
+                            {
+                              backgroundColor: `${getTerminarzColor(nextLessonPrimaryEvent.category)}1F`,
+                              borderColor: `${getTerminarzColor(nextLessonPrimaryEvent.category)}66`,
+                            },
+                          ]}>
+                          <Text
+                            style={[
+                              styles.subBadgeText,
+                              { color: getTerminarzColor(nextLessonPrimaryEvent.category) },
+                            ]}>
+                            {nextLessonPrimaryEvent.shortLabel}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
+                    <Text style={styles.lessonMeta} numberOfLines={1}>
+                      {nextLesson.classroom ? `s. ${nextLesson.classroom}` : ''}
+                      {nextLesson.classroom && nextLesson.teacher ? ' • ' : ''}
+                      {nextLesson.teacher}
+                    </Text>
+                  </View>
                 </View>
               </TouchableOpacity>
             ) : (
@@ -527,19 +536,34 @@ export default function HomeScreen() {
                 onPress={() => router.push('/timetable' as any)}
                 style={[
                   styles.card,
-                  styles.emptyCard,
+                  isWideScreen ? styles.lessonCardWide : styles.emptyCard,
                   isWideScreen && styles.topCardWide,
                 ]}>
-                <Ionicons
-                  name="calendar-outline"
-                  size={22}
-                  color="#64748b"
-                  style={{ marginBottom: 4 }}
-                />
-                <Text style={styles.emptyText}>Brak nadchodzących lekcji</Text>
-                <Text style={{ color: '#64748b', fontSize: 12, marginTop: 2 }}>
-                  Dotknij, aby otworzyć pełny plan lekcji.
-                </Text>
+                {isWideScreen && (
+                  <View style={styles.cardInternalHeaderRow}>
+                    <View style={styles.attendanceLabelRow}>
+                      <Ionicons name="time-outline" size={18} color="#38bdf8" />
+                      <Text style={styles.attendanceTitle}>Najbliższa lekcja</Text>
+                    </View>
+                    <TouchableOpacity
+                      onPress={() => router.push('/timetable' as any)}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                      <Text style={styles.seeAllText}>Cały plan →</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+                <View style={isWideScreen ? styles.emptyCardWideBody : styles.emptyCardInlineBody}>
+                  <Ionicons
+                    name="calendar-outline"
+                    size={22}
+                    color="#64748b"
+                    style={{ marginBottom: 4 }}
+                  />
+                  <Text style={styles.emptyText}>Brak nadchodzących lekcji</Text>
+                  <Text style={styles.emptyHintText}>
+                    Dotknij, aby otworzyć pełny plan lekcji.
+                  </Text>
+                </View>
               </TouchableOpacity>
             )}
           </View>
@@ -811,6 +835,34 @@ const styles = StyleSheet.create({
   lessonCard: {
     flexDirection: 'row',
     alignItems: 'center',
+  },
+  lessonCardWide: {
+    gap: 12,
+  },
+  cardInternalHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  lessonCardInlineBody: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  lessonCardWideBody: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  emptyCardInlineBody: {
+    alignItems: 'center',
+  },
+  emptyCardWideBody: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 8,
   },
   lessonTimeCol: {
     alignItems: 'center',

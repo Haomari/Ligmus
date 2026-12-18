@@ -602,6 +602,7 @@ export default function SettingsScreen() {
 
   const autoSignature = formatShortStudentSignature(student?.name);
   const schoolYearId = getCurrentSchoolYearId();
+  const showBetaNotificationControls = __DEV__ || APP_VERSION.includes('-');
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
@@ -1074,36 +1075,40 @@ export default function SettingsScreen() {
                   </View>
                 </View>
 
-                <View style={styles.divider} />
+                {showBetaNotificationControls && (
+                  <>
+                    <View style={styles.divider} />
 
-                {/* Quick Test & Sync Controls */}
-                <View style={styles.notifActionsRow}>
-                  <TouchableOpacity
-                    activeOpacity={0.82}
-                    onPress={handleSendTestNotification}
-                    disabled={testingNotif}
-                    style={styles.notifActionBtn}>
-                    {testingNotif ? (
-                      <ActivityIndicator size="small" color="#38bdf8" />
-                    ) : (
-                      <Ionicons name="notifications-outline" size={15} color="#38bdf8" />
-                    )}
-                    <Text style={styles.notifActionBtnText}>Testuj</Text>
-                  </TouchableOpacity>
+                    {/* Quick Test & Sync Controls (Beta / Dev only) */}
+                    <View style={styles.notifActionsRow}>
+                      <TouchableOpacity
+                        activeOpacity={0.82}
+                        onPress={handleSendTestNotification}
+                        disabled={testingNotif}
+                        style={styles.notifActionBtn}>
+                        {testingNotif ? (
+                          <ActivityIndicator size="small" color="#38bdf8" />
+                        ) : (
+                          <Ionicons name="notifications-outline" size={15} color="#38bdf8" />
+                        )}
+                        <Text style={styles.notifActionBtnText}>Testuj</Text>
+                      </TouchableOpacity>
 
-                  <TouchableOpacity
-                    activeOpacity={0.82}
-                    onPress={handleRunManualSync}
-                    disabled={runningManualSync}
-                    style={styles.notifActionBtn}>
-                    {runningManualSync ? (
-                      <ActivityIndicator size="small" color="#38bdf8" />
-                    ) : (
-                      <Ionicons name="sync-outline" size={15} color="#38bdf8" />
-                    )}
-                    <Text style={styles.notifActionBtnText}>Sprawdź teraz</Text>
-                  </TouchableOpacity>
-                </View>
+                      <TouchableOpacity
+                        activeOpacity={0.82}
+                        onPress={handleRunManualSync}
+                        disabled={runningManualSync}
+                        style={styles.notifActionBtn}>
+                        {runningManualSync ? (
+                          <ActivityIndicator size="small" color="#38bdf8" />
+                        ) : (
+                          <Ionicons name="sync-outline" size={15} color="#38bdf8" />
+                        )}
+                        <Text style={styles.notifActionBtnText}>Sprawdź teraz</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </>
+                )}
               </>
             )}
           </View>

@@ -1206,26 +1206,26 @@ class LibrusClient {
           const comment = getField('Komentarz') || undefined;
           const countsRaw = getField('Licz do średniej');
 
-          const tooltipTextRaw = getField('Ocena') || getField('Treść') || getField('Treść oceny');
-          let textValue =
-            tooltipTextRaw && tooltipTextRaw !== 'T' && tooltipTextRaw !== val
-              ? tooltipTextRaw
-              : undefined;
-
           const { gradeKind, numericValue } = classifyGrade(val, {
             detailPath,
-            textValue,
           });
 
-          if (gradeKind === 'text' && !textValue && !gradeId.startsWith('gen-')) {
-            textValue = getCachedTextGradeDetail(gradeId) ?? undefined;
+          let textValue: string | undefined;
+          if (gradeKind === 'text') {
+            const tooltipTextRaw =
+              getField('Ocena') || getField('Treść') || getField('Treść oceny');
+            textValue =
+              tooltipTextRaw && tooltipTextRaw !== 'T' && tooltipTextRaw !== val
+                ? tooltipTextRaw
+                : undefined;
+            if (!textValue && !gradeId.startsWith('gen-')) {
+              textValue = getCachedTextGradeDetail(gradeId) ?? undefined;
+            }
           }
 
           const countsToAverage = countsRaw
             ? countsRaw.toLowerCase().startsWith('tak')
-            : gradeKind === 'text' || gradeKind === 'symbol'
-              ? false
-              : undefined;
+            : undefined;
 
           const correctionMatch = title.match(/Poprawa oceny:\s*([^\s(<]+)/i);
           const correctionOf = correctionMatch ? correctionMatch[1].trim() : undefined;

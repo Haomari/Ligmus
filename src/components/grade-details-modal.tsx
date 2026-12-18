@@ -40,10 +40,11 @@ export function getGradeColor(val: string, gradeKind?: GradeKind): string {
     if (clean === '-' || clean.startsWith('-')) return '#f97316'; // Orange for minus
     return '#94a3b8'; // Neutral slate for np / bz / nb / zw etc.
   }
-  if (clean.startsWith('6') || clean.startsWith('5')) return '#10b981'; // Emerald
-  if (clean.startsWith('4')) return '#3b82f6'; // Blue
-  if (clean.startsWith('3')) return '#f59e0b'; // Amber
-  if (clean.startsWith('2')) return '#ea580c'; // Dark orange
+  const baseDigit = clean.replace(/^[+-]/, '');
+  if (baseDigit.startsWith('6') || baseDigit.startsWith('5')) return '#10b981'; // Emerald
+  if (baseDigit.startsWith('4')) return '#3b82f6'; // Blue
+  if (baseDigit.startsWith('3')) return '#f59e0b'; // Amber
+  if (baseDigit.startsWith('2')) return '#ea580c'; // Dark orange
   return '#ef4444'; // Red (1 / 0)
 }
 

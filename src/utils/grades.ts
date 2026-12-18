@@ -31,49 +31,44 @@ export function parseNumericGradeValue(rawValue: string): number | null {
 /**
  * Classifies a Librus grade into the 3-way model:
  * - 'numeric': standard 0-6 grades (with optional +/- modifiers)
- * - 'text': Librus descriptive text grades ('T' badge or text content)
+ * - 'text': Librus descriptive text grades ('T' badge, descriptive detail URL, or inline multi-word text)
  * - 'symbol': non-numeric activity/status marks (+, -, np, bz, nb, zw, etc.)
+ *
+ * Note: Librus tooltips often include "Ocena: brak zadania" / "Ocena: nieprzygotowanie"
+ * for symbol grades (bz, np, nb, zw, +, -), so tooltip text must never reclassify a
+ * numeric or symbol grade into 'text'.
  */
 export function classifyGrade(
   rawValue: string,
-  options?: { detailPath?: string; textValue?: string }
+  options?: { detailPath?: string }
 ): { gradeKind: GradeKind; numericValue: number } {
   const clean = (rawValue || '').trim();
-  const hasText = Boolean(options?.textValue && options.textValue.trim().length > 0);
-  const isDescriptivePath = Boolean(
-    options?.detailPath && /opisow/i.test(options.detailPath)
-  );
-
-  const isInlineDescriptiveText = clean.length > 4 && /\s/.test(clean);
-
-  if (clean === 'T' || hasText || isDescriptivePath || isInlineDescriptiveText) {
-    return { gradeKind: 'text', numericValue: 0 };
-  }
 
   const num = parseNumericGradeValue(clean);
   if (num !== null) {
     return { gradeKind: 'numeric', numericValue: num };
   }
 
+  const isDescriptivePath = Boolean(
+    options?.detailPath && /opisow/i.test(options.detailPath)
+  );
+  const isInlineDescriptiveText = clean.length > 4 && /\s/.test(clean);
+
+  if (clean === 'T' || isDescriptivePath || isInlineDescriptiveText) {
+    return { gradeKind: 'text', numericValue: 0 };
+  }
+
   return { gradeKind: 'symbol', numericValue: 0 };
 }
 
 /**
- * Backward-compatible resolver for cached or freshly parsed Grade objects.
+ * Backward-compatible, self-healing resolver for cached or freshly parsed Grade objects.
  */
 export function resolveGradeKind(
   grade: Pick<Grade, 'value' | 'gradeKind' | 'textValue' | 'detailPath'>
 ): GradeKind {
-  if (
-    grade.gradeKind === 'numeric' ||
-    grade.gradeKind === 'text' ||
-    grade.gradeKind === 'symbol'
-  ) {
-    return grade.gradeKind;
-  }
   return classifyGrade(grade.value, {
     detailPath: grade.detailPath,
-    textValue: grade.textValue,
   }).gradeKind;
 }
 

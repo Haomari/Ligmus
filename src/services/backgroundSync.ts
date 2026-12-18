@@ -36,7 +36,7 @@ const SETTINGS_KEY = 'ligmus_sync_settings';
 const LAST_REGISTERED_INTERVAL_KEY = 'ligmus_sync_registered_interval_v2';
 const LAST_REGISTERED_REVISION_KEY = 'ligmus_sync_registered_revision';
 const GRADES_CACHE_KEY = 'ligmus_grades_cache';
-const CURRENT_REGISTRATION_REVISION = `v4-${Constants.expoConfig?.version ?? '1.1.1-beta.4'}`;
+const CURRENT_REGISTRATION_REVISION = `v4-${Constants.expoConfig?.version ?? '1.1.1'}`;
 
 export const MIN_SYNC_INTERVAL_MINUTES = 15;
 export const MAX_SYNC_INTERVAL_MINUTES = 1440;
