@@ -13,11 +13,16 @@ export interface GradeCorrection {
   attempts?: GradeAttempt[];
 }
 
+export type GradeKind = 'numeric' | 'text' | 'symbol';
+
 export interface Grade {
   id: string;
   value: string;
   numericValue: number;
-  weight: number;
+  weight?: number | null;
+  gradeKind?: GradeKind;
+  textValue?: string;
+  detailPath?: string;
   category: string;
   date: string;
   teacher?: string;

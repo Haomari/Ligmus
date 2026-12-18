@@ -13,6 +13,7 @@ import {
   WeekSchedule,
 } from '@/types/librus';
 import { addDays, getMonday, toISODate } from '@/utils/dates';
+import { hasRealWeight, resolveGradeKind } from '@/utils/grades';
 import {
   getAllCachedTerminarzEvents,
   getAllCachedWeeks,
@@ -35,7 +36,7 @@ const SETTINGS_KEY = 'ligmus_sync_settings';
 const LAST_REGISTERED_INTERVAL_KEY = 'ligmus_sync_registered_interval_v2';
 const LAST_REGISTERED_REVISION_KEY = 'ligmus_sync_registered_revision';
 const GRADES_CACHE_KEY = 'ligmus_grades_cache';
-const CURRENT_REGISTRATION_REVISION = `v4-${Constants.expoConfig?.version ?? '1.1.1-beta.3'}`;
+const CURRENT_REGISTRATION_REVISION = `v4-${Constants.expoConfig?.version ?? '1.1.1-beta.4'}`;
 
 export const MIN_SYNC_INTERVAL_MINUTES = 15;
 export const MAX_SYNC_INTERVAL_MINUTES = 1440;
@@ -956,10 +957,13 @@ export async function executeSmartSync(options: ExecuteSmartSyncOptions = {}): P
         if (newGrades.length > 0 && categories.grades && shouldNotifyUser && Notifications) {
           if (newGrades.length === 1) {
             const { subjectName, grade } = newGrades[0];
+            const isText = resolveGradeKind(grade) === 'text';
+            const displayVal = isText && grade.textValue ? grade.textValue : grade.value;
+            const weightPart = hasRealWeight(grade.weight) ? ` (waga ${grade.weight})` : '';
             await Notifications.scheduleNotificationAsync({
               content: {
-                title: `Nowa ocena: ${subjectName} - ${grade.value}`,
-                body: `${grade.category} (waga ${grade.weight})${grade.comment ? ' • ' + grade.comment : ''}`,
+                title: `Nowa ocena: ${subjectName} - ${displayVal}`,
+                body: `${grade.category}${weightPart}${grade.comment ? ' • ' + grade.comment : ''}`,
                 data: { url: '/grades', forceForeground },
                 sound: 'default',
               },

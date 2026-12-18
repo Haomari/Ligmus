@@ -29,6 +29,10 @@ import {
 } from '@/utils/dates';
 import { decodeHtmlEntities } from '@/utils/html';
 import {
+  classifyGrade,
+  parseTextGradeDetailFromHtml,
+} from '@/utils/grades';
+import {
   applyInboxReadState,
   clearAllFileCaches,
   ensureSchoolYearCacheValid,
@@ -41,8 +45,10 @@ import {
   getCachedMessages,
   getCachedRealizations,
   getCachedTerminarzMonth,
+  getCachedTextGradeDetail,
   getCachedWeek,
   markInboxMessageIdsRead,
+  saveCachedTextGradeDetail,
   saveCachedAnnouncements,
   saveCachedAttendanceMarks,
   saveCachedAttendanceStats,
@@ -1167,8 +1173,18 @@ class LibrusClient {
           const val = this.decodeHtml(valMatch[1]).replace(/\*+$/, '');
           if (!val) return null;
 
-          const hrefMatch = spanHtml.match(/href="[^"]*\/(\d+)"/i);
-          const gradeId = hrefMatch ? hrefMatch[1] : `gen-${idCounter++}`;
+          const rawHrefMatch = spanHtml.match(/href="([^"]+)"/i);
+          const rawHref = rawHrefMatch ? decodeHtmlEntities(rawHrefMatch[1]).trim() : '';
+          const detailPath = rawHref
+            ? rawHref.startsWith('http')
+              ? rawHref.replace(/^https?:\/\/[^/]+/i, '')
+              : rawHref.startsWith('/')
+                ? rawHref
+                : `/${rawHref}`
+            : undefined;
+
+          const hrefIdMatch = rawHref.match(/\/(\d+)(?:[/?#]|$)/);
+          const gradeId = hrefIdMatch ? hrefIdMatch[1] : `gen-${idCounter++}`;
 
           const titleMatch = spanHtml.match(/title="([^"]*)"/i);
           const title = titleMatch
@@ -1185,10 +1201,31 @@ class LibrusClient {
           const date = dateRaw ? dateRaw.split(' ')[0] : new Date().toISOString().split('T')[0];
           const teacher = getField('Nauczyciel') || undefined;
           const weightStr = getField('Waga');
-          const weight = weightStr ? parseFloat(weightStr) || 1 : 1;
+          const parsedWeight = weightStr ? parseFloat(weightStr.replace(',', '.')) : NaN;
+          const weight = Number.isFinite(parsedWeight) ? parsedWeight : null;
           const comment = getField('Komentarz') || undefined;
           const countsRaw = getField('Licz do średniej');
-          const countsToAverage = countsRaw ? countsRaw.toLowerCase().startsWith('tak') : true;
+
+          const tooltipTextRaw = getField('Ocena') || getField('Treść') || getField('Treść oceny');
+          let textValue =
+            tooltipTextRaw && tooltipTextRaw !== 'T' && tooltipTextRaw !== val
+              ? tooltipTextRaw
+              : undefined;
+
+          const { gradeKind, numericValue } = classifyGrade(val, {
+            detailPath,
+            textValue,
+          });
+
+          if (gradeKind === 'text' && !textValue && !gradeId.startsWith('gen-')) {
+            textValue = getCachedTextGradeDetail(gradeId) ?? undefined;
+          }
+
+          const countsToAverage = countsRaw
+            ? countsRaw.toLowerCase().startsWith('tak')
+            : gradeKind === 'text' || gradeKind === 'symbol'
+              ? false
+              : undefined;
 
           const correctionMatch = title.match(/Poprawa oceny:\s*([^\s(<]+)/i);
           const correctionOf = correctionMatch ? correctionMatch[1].trim() : undefined;
@@ -1196,8 +1233,11 @@ class LibrusClient {
           return {
             id: gradeId,
             value: val,
-            numericValue: parseFloat(val) || 0,
+            numericValue,
             weight,
+            gradeKind,
+            textValue,
+            detailPath,
             category,
             date,
             teacher,
@@ -1287,6 +1327,36 @@ class LibrusClient {
         return null;
       }
 
+      // Auto-fetch uncached descriptive text grades ('T') once so their full text
+      // (e.g. "próbna matura pp 22p/44%") is permanently cached and immediately available.
+      const uncachedTextGrades: Grade[] = [];
+      for (const subj of subjects) {
+        for (const g of subj.grades) {
+          if (
+            g.gradeKind === 'text' &&
+            !g.textValue &&
+            (!g.id.startsWith('gen-') || Boolean(g.detailPath))
+          ) {
+            uncachedTextGrades.push(g);
+          }
+        }
+      }
+
+      if (uncachedTextGrades.length > 0) {
+        const batchSize = 5;
+        for (let i = 0; i < uncachedTextGrades.length; i += batchSize) {
+          const batch = uncachedTextGrades.slice(i, i + batchSize);
+          await Promise.allSettled(
+            batch.map(async (g) => {
+              const fetched = await this.fetchTextGradeDetailInternal(g.id, g.detailPath);
+              if (fetched) {
+                g.textValue = fetched;
+              }
+            })
+          );
+        }
+      }
+
       this.cachedGrades = subjects;
       await this.saveStoredData(STORAGE_KEYS.GRADES_CACHE, JSON.stringify(subjects));
       return subjects;
@@ -1305,6 +1375,74 @@ class LibrusClient {
     } catch {
       return this.cachedGrades;
     }
+  }
+
+  private async fetchTextGradeDetailInternal(
+    gradeId: string,
+    detailPath?: string
+  ): Promise<string | null> {
+    if (!gradeId || (gradeId.startsWith('gen-') && !detailPath)) {
+      return null;
+    }
+    const cached = getCachedTextGradeDetail(gradeId);
+    if (cached) {
+      return cached;
+    }
+
+    const resolvedPath =
+      detailPath && detailPath.startsWith('/')
+        ? detailPath
+        : `/przegladaj_oceny/szczegoly/${gradeId}`;
+    const targetUrl = `https://synergia.librus.pl${resolvedPath}`;
+
+    try {
+      const res = await this.doFetch(targetUrl);
+      const html = await res.text();
+      if (this.isSessionExpired(res, html)) {
+        return null;
+      }
+      const parsed = parseTextGradeDetailFromHtml(html);
+      if (parsed) {
+        saveCachedTextGradeDetail(gradeId, parsed);
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Fetches and caches the full text of a descriptive ('T') grade on demand (lazy retry).
+   */
+  async getTextGradeDetail(gradeId: string, detailPath?: string): Promise<string | null> {
+    if (!gradeId) return null;
+    const cached = getCachedTextGradeDetail(gradeId);
+    if (cached) return cached;
+
+    let text = await this.fetchTextGradeDetailInternal(gradeId, detailPath);
+    if (!text) {
+      const relogged = await this.reloginWithStoredCredentials();
+      if (relogged) {
+        text = await this.fetchTextGradeDetailInternal(gradeId, detailPath);
+      }
+    }
+
+    if (text && this.cachedGrades.length > 0) {
+      let mutated = false;
+      for (const subj of this.cachedGrades) {
+        for (const g of subj.grades) {
+          if (g.id === gradeId && g.textValue !== text) {
+            g.textValue = text;
+            mutated = true;
+          }
+        }
+      }
+      if (mutated) {
+        await this.saveStoredData(STORAGE_KEYS.GRADES_CACHE, JSON.stringify(this.cachedGrades));
+      }
+    }
+
+    return text;
   }
 
   private decodeHtml(raw: string): string {

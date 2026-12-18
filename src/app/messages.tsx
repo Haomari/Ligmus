@@ -35,6 +35,7 @@ import {
   ComposeMode,
   MessageComposeModal,
 } from '@/components/message-compose-modal';
+import { ToastBanner } from '@/components/toast-banner';
 
 function normalizePersonKey(raw?: string): string {
   return cleanLibrusPersonName(raw)
@@ -93,6 +94,7 @@ export default function MessagesScreen() {
 
   const [composeVisible, setComposeVisible] = useState(false);
   const [composeMode, setComposeMode] = useState<ComposeMode>('compose');
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [replyDetail, setReplyDetail] = useState<LibrusMessageDetail | null>(
     null
   );
@@ -754,6 +756,11 @@ export default function MessagesScreen() {
         onClose={() => setComposeVisible(false)}
         onSentSuccess={() => {
           void loadMessages('sent');
+          setToastMessage(
+            composeMode === 'excuse'
+              ? 'Wysłano usprawiedliwienie'
+              : 'Wysłano wiadomość'
+          );
         }}
       />
 
@@ -878,6 +885,7 @@ export default function MessagesScreen() {
           )}
         </View>
       </Modal>
+      <ToastBanner message={toastMessage} onHide={() => setToastMessage(null)} />
     </SafeAreaView>
   );
 }

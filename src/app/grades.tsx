@@ -13,6 +13,7 @@ import { useLocalSearchParams } from 'expo-router';
 import { useLibrus } from '@/context/LibrusContext';
 import { Grade, SubjectGrades } from '@/types/librus';
 import { GradeDetailsModal, getGradeColor } from '@/components/grade-details-modal';
+import { resolveGradeKind } from '@/utils/grades';
 import {
   getEffectiveBottomInset,
   WIDE_LAYOUT_BREAKPOINT,
@@ -264,7 +265,7 @@ export default function GradesScreen() {
               <View style={styles.pillsRow}>
                 {hasGrades ? (
                   semGrades.map((g: Grade, idx: number) => {
-                    const gradeColor = getGradeColor(g.value);
+                    const gradeColor = getGradeColor(g.value, resolveGradeKind(g));
                     const isImproved = !!g.correction;
 
                     return (

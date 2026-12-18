@@ -40,6 +40,7 @@ const READ_ANNOUNCEMENTS_FILE = 'read_announcements.json';
 const READ_INBOX_MESSAGES_FILE = 'read_inbox_messages.json';
 const ACTIVITY_FEED_FILE = 'activity_feed.json';
 const HIDDEN_TERMINARZ_FILE = 'hidden_terminarz.json';
+const TEXT_GRADE_DETAILS_FILE = 'text_grade_details.json';
 
 export type UpdateChannel = 'stable' | 'beta';
 
@@ -811,6 +812,25 @@ export function saveActivityFeedStore(store: ActivityFeedStore): void {
     seenIds: capTail(Array.from(new Set(store.seenIds)), 2000),
     items: store.items.slice(0, 150),
   });
+}
+
+export function getCachedTextGradeDetailsMap(): Record<string, string> {
+  return readJsonSync<Record<string, string>>(TEXT_GRADE_DETAILS_FILE) ?? {};
+}
+
+export function getCachedTextGradeDetail(gradeId: string): string | null {
+  if (!gradeId) return null;
+  const map = getCachedTextGradeDetailsMap();
+  const val = map[gradeId];
+  return typeof val === 'string' && val.trim().length > 0 ? val : null;
+}
+
+export function saveCachedTextGradeDetail(gradeId: string, textValue: string): void {
+  if (!gradeId || !textValue.trim()) return;
+  const map = getCachedTextGradeDetailsMap();
+  if (map[gradeId] === textValue.trim()) return;
+  map[gradeId] = textValue.trim();
+  writeJsonSync(TEXT_GRADE_DETAILS_FILE, map);
 }
 
 /**

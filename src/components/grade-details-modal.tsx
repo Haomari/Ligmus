@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Animated,
   Easing,
   LayoutChangeEvent,
@@ -14,7 +15,13 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { Grade } from '@/types/librus';
+import { Grade, GradeKind } from '@/types/librus';
+import {
+  classifyGrade,
+  hasRealWeight,
+  resolveGradeKind,
+} from '@/utils/grades';
+import { librusClient } from '@/services/librusClient';
 
 interface GradeDetailsModalProps {
   visible: boolean;
@@ -24,15 +31,20 @@ interface GradeDetailsModalProps {
   onClose: () => void;
 }
 
-export function getGradeColor(val: string): string {
-  const clean = val.trim();
-  if (clean === '+' || clean.startsWith('+')) return '#06b6d4'; // Cyan for positive activity
-  if (clean === '-' || clean.startsWith('-')) return '#f97316'; // Orange for minus
+export function getGradeColor(val: string, gradeKind?: GradeKind): string {
+  const clean = (val || '').trim();
+  const kind = gradeKind ?? classifyGrade(clean).gradeKind;
+  if (kind === 'text') return '#a78bfa'; // Violet for descriptive text grades ('T')
+  if (kind === 'symbol') {
+    if (clean === '+' || clean.startsWith('+')) return '#06b6d4'; // Cyan for positive activity
+    if (clean === '-' || clean.startsWith('-')) return '#f97316'; // Orange for minus
+    return '#94a3b8'; // Neutral slate for np / bz / nb / zw etc.
+  }
   if (clean.startsWith('6') || clean.startsWith('5')) return '#10b981'; // Emerald
   if (clean.startsWith('4')) return '#3b82f6'; // Blue
   if (clean.startsWith('3')) return '#f59e0b'; // Amber
   if (clean.startsWith('2')) return '#ea580c'; // Dark orange
-  return '#ef4444'; // Red
+  return '#ef4444'; // Red (1 / 0)
 }
 
 function parseHexToRgb(hex: string): [number, number, number] {
@@ -89,11 +101,52 @@ const GradeCardContent: React.FC<{
   compact: boolean;
   onHorizontalStripCapture: () => boolean;
 }> = React.memo(({ grade, compact, onHorizontalStripCapture }) => {
-  const gradeColor = getGradeColor(grade.value);
+  const gradeKind = resolveGradeKind(grade);
+  const isTextGrade = gradeKind === 'text';
+  const gradeColor = getGradeColor(grade.value, gradeKind);
   const isImproved = Boolean(grade.correction);
   const cleanTeacher = grade.teacher
     ? grade.teacher.replace(/\s+/g, ' ').trim()
     : '';
+  const showWeightPill = hasRealWeight(grade.weight);
+
+  const canFetchTextValue =
+    isTextGrade &&
+    !grade.textValue &&
+    Boolean(grade.id) &&
+    !(grade.id.startsWith('gen-') && !grade.detailPath);
+
+  const [fetchedTextState, setFetchedTextState] = useState<{
+    gradeId: string;
+    value: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!canFetchTextValue) return;
+    let cancelled = false;
+    librusClient
+      .getTextGradeDetail(grade.id, grade.detailPath)
+      .then((val) => {
+        if (!cancelled) {
+          setFetchedTextState({ gradeId: grade.id, value: val });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setFetchedTextState({ gradeId: grade.id, value: null });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canFetchTextValue, grade.id, grade.detailPath]);
+
+  const fetchedForCurrent =
+    fetchedTextState && fetchedTextState.gradeId === grade.id
+      ? fetchedTextState
+      : null;
+  const loadingTextValue = canFetchTextValue && !fetchedForCurrent;
+  const resolvedTextValue = grade.textValue || fetchedForCurrent?.value || null;
 
   const attemptsList =
     isImproved && grade.correction
@@ -155,52 +208,101 @@ const GradeCardContent: React.FC<{
               styles.metaPillsRow,
               compact && styles.metaPillsRowCompact,
             ]}>
-            <View
-              style={[
-                styles.weightPill,
-                compact && styles.metaPillCompact,
-              ]}>
-              <Ionicons name="barbell-outline" size={12} color="#38bdf8" />
-              <Text
+            {isTextGrade && (
+              <View
                 style={[
-                  styles.weightText,
-                  compact && styles.metaPillTextCompact,
-                ]}
-                numberOfLines={1}>
-                Waga: {grade.weight}
-              </Text>
-            </View>
+                  styles.textKindPill,
+                  compact && styles.metaPillCompact,
+                ]}>
+                <Ionicons name="document-text-outline" size={12} color="#a78bfa" />
+                <Text
+                  style={[
+                    styles.textKindText,
+                    compact && styles.metaPillTextCompact,
+                  ]}
+                  numberOfLines={1}>
+                  Ocena tekstowa
+                </Text>
+              </View>
+            )}
 
-            <View
-              style={[
-                styles.countsPill,
-                compact && styles.metaPillCompact,
-                grade.countsToAverage === false && styles.countsPillNegative,
-              ]}>
-              <Ionicons
-                name={
-                  grade.countsToAverage === false
-                    ? 'close-circle-outline'
-                    : 'checkmark-circle-outline'
-                }
-                size={12}
-                color={grade.countsToAverage === false ? '#f87171' : '#34d399'}
-              />
-              <Text
+            {showWeightPill && (
+              <View
                 style={[
-                  styles.countsText,
-                  compact && styles.metaPillTextCompact,
-                  grade.countsToAverage === false && { color: '#f87171' },
-                ]}
-                numberOfLines={1}>
-                {grade.countsToAverage === false
-                  ? 'Bez średniej'
-                  : 'Do średniej'}
-              </Text>
-            </View>
+                  styles.weightPill,
+                  compact && styles.metaPillCompact,
+                ]}>
+                <Ionicons name="barbell-outline" size={12} color="#38bdf8" />
+                <Text
+                  style={[
+                    styles.weightText,
+                    compact && styles.metaPillTextCompact,
+                  ]}
+                  numberOfLines={1}>
+                  Waga: {grade.weight}
+                </Text>
+              </View>
+            )}
+
+            {grade.countsToAverage !== undefined &&
+              (!isTextGrade || grade.countsToAverage === true) && (
+                <View
+                  style={[
+                    styles.countsPill,
+                    compact && styles.metaPillCompact,
+                    grade.countsToAverage === false && styles.countsPillNegative,
+                  ]}>
+                  <Ionicons
+                    name={
+                      grade.countsToAverage === false
+                        ? 'close-circle-outline'
+                        : 'checkmark-circle-outline'
+                    }
+                    size={12}
+                    color={grade.countsToAverage === false ? '#f87171' : '#34d399'}
+                  />
+                  <Text
+                    style={[
+                      styles.countsText,
+                      compact && styles.metaPillTextCompact,
+                      grade.countsToAverage === false && { color: '#f87171' },
+                    ]}
+                    numberOfLines={1}>
+                    {grade.countsToAverage === false
+                      ? 'Bez średniej'
+                      : 'Do średniej'}
+                  </Text>
+                </View>
+              )}
           </View>
         </View>
       </View>
+
+      {/* Descriptive Text Grade Content Box */}
+      {isTextGrade && (
+        <View
+          style={[
+            styles.textGradeBox,
+            compact && styles.textGradeBoxCompact,
+          ]}>
+          <View style={styles.textGradeHeaderRow}>
+            <Ionicons name="document-text-outline" size={15} color="#a78bfa" />
+            <Text style={styles.textGradeLabel}>Treść oceny</Text>
+          </View>
+          {loadingTextValue && !resolvedTextValue ? (
+            <View style={styles.textGradeLoadingRow}>
+              <ActivityIndicator size="small" color="#a78bfa" />
+              <Text style={styles.textGradeLoadingText}>
+                Pobieranie treści oceny z Librusa...
+              </Text>
+            </View>
+          ) : (
+            <Text style={styles.textGradeValueText} selectable>
+              {resolvedTextValue || 'Brak szczegółowej treści oceny'}
+            </Text>
+          )}
+        </View>
+      )}
 
       {/* History of Correction — Single-Row Horizontal Timeline */}
       {isImproved && grade.correction && (
@@ -558,7 +660,10 @@ const GradeDetailsSheetContent: React.FC<{
 
   const safeCurrentIndex = Math.min(Math.max(currentIndex, 0), grades.length - 1);
   const currentGrade = grades[safeCurrentIndex] || grades[0];
-  const gradeColor = getGradeColor(currentGrade.value);
+  const gradeColor = getGradeColor(
+    currentGrade.value,
+    resolveGradeKind(currentGrade)
+  );
 
   const bodyTopPad = isCompactPhone ? 10 : 14;
   const bottomPad = Math.max(insets.bottom + (isCompactPhone ? 14 : 18), 20);
@@ -868,7 +973,10 @@ const GradeDetailsSheetContent: React.FC<{
               {grades.map((gradeItem, idx) => {
                 const itemNaturalH = measuredHeights[idx] ?? 0;
                 const itemNeedsScroll = itemNaturalH > effectiveStageHeight + 4;
-                const itemAccent = getGradeColor(gradeItem.value);
+                const itemAccent = getGradeColor(
+                  gradeItem.value,
+                  resolveGradeKind(gradeItem)
+                );
                 const shellPalette = getCardShellPalette(itemAccent, idx);
                 const depthAnim = cardDepthTransforms[idx];
 
@@ -971,7 +1079,10 @@ const GradeDetailsSheetContent: React.FC<{
                     (i / Math.max(grades.length - 1, 1)) * usableTrackHeight;
                   const isPast = i <= safeCurrentIndex;
                   const isActive = i === safeCurrentIndex;
-                  const dotCol = getGradeColor(gItem.value);
+                  const dotCol = getGradeColor(
+                    gItem.value,
+                    resolveGradeKind(gItem)
+                  );
 
                   return (
                     <View
@@ -1325,6 +1436,62 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: 1,
     borderColor: 'rgba(56, 189, 248, 0.25)',
+  },
+  textKindPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexShrink: 1,
+    gap: 5,
+    backgroundColor: 'rgba(167, 139, 250, 0.14)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: 'rgba(167, 139, 250, 0.36)',
+  },
+  textKindText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#c4b5fd',
+  },
+  textGradeBox: {
+    backgroundColor: 'rgba(167, 139, 250, 0.1)',
+    borderRadius: 14,
+    padding: 13,
+    borderWidth: 1,
+    borderColor: 'rgba(167, 139, 250, 0.34)',
+    gap: 6,
+  },
+  textGradeBoxCompact: {
+    padding: 11,
+    gap: 5,
+  },
+  textGradeHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  textGradeLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#c4b5fd',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  textGradeValueText: {
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: '#f8fafc',
+    lineHeight: 21,
+  },
+  textGradeLoadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  textGradeLoadingText: {
+    fontSize: 12.5,
+    color: '#cbd5e1',
   },
   countsPill: {
     flexDirection: 'row',

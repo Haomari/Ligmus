@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
-  Keyboard,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -73,6 +72,8 @@ export const MessageComposeModal: React.FC<MessageComposeModalProps> = ({
   const insets = useSafeAreaInsets();
   const { student, attendanceMarks } = useLibrus();
   const scrollViewRef = useRef<ScrollView>(null);
+  const composeCardYRef = useRef<number>(0);
+  const bodyFieldOffsetYRef = useRef<number>(0);
   const wasVisibleRef = useRef(false);
 
   const [recipients, setRecipients] = useState<MessageRecipient[]>([]);
@@ -84,7 +85,6 @@ export const MessageComposeModal: React.FC<MessageComposeModalProps> = ({
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
   const [sending, setSending] = useState(false);
-  const [keyboardHeight, setKeyboardHeight] = useState(0);
 
   // Auto-Excuse state
   const [excuseStore, setExcuseStore] = useState<ExcusePresetsStore>(INITIAL_EXCUSE_STORE);
@@ -93,25 +93,6 @@ export const MessageComposeModal: React.FC<MessageComposeModalProps> = ({
   );
   const [sentDatesSet, setSentDatesSet] = useState<Set<string>>(new Set());
   const [selectedAbsenceDates, setSelectedAbsenceDates] = useState<string[]>([]);
-
-  useEffect(() => {
-    const showSub = Keyboard.addListener(
-      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
-      (e) => {
-        setKeyboardHeight(e.endCoordinates?.height ?? 280);
-      }
-    );
-    const hideSub = Keyboard.addListener(
-      Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide',
-      () => {
-        setKeyboardHeight(0);
-      }
-    );
-    return () => {
-      showSub.remove();
-      hideSub.remove();
-    };
-  }, []);
 
   // Group unexcused absences (`kind === 'absent'`) by ISO date ascending
   const absenceDaysList = useMemo(() => {
@@ -325,6 +306,10 @@ export const MessageComposeModal: React.FC<MessageComposeModalProps> = ({
     if (showRecipientPicker) {
       setShowRecipientPicker(false);
     }
+    setTimeout(() => {
+      const targetY = Math.max(composeCardYRef.current - 12, 0);
+      scrollViewRef.current?.scrollTo({ y: targetY, animated: true });
+    }, 120);
   };
 
   const handleFocusBody = () => {
@@ -332,8 +317,12 @@ export const MessageComposeModal: React.FC<MessageComposeModalProps> = ({
       setShowRecipientPicker(false);
     }
     setTimeout(() => {
-      scrollViewRef.current?.scrollToEnd({ animated: true });
-    }, 180);
+      const targetY = Math.max(
+        composeCardYRef.current + bodyFieldOffsetYRef.current - 12,
+        0
+      );
+      scrollViewRef.current?.scrollTo({ y: targetY, animated: true });
+    }, 150);
   };
 
   const handleSend = async () => {
@@ -365,10 +354,6 @@ export const MessageComposeModal: React.FC<MessageComposeModalProps> = ({
         if (mode === 'excuse' && selectedAbsenceDates.length > 0) {
           markExcuseDatesAsSent(selectedAbsenceDates);
         }
-        Alert.alert(
-          'Wysłano',
-          'Wiadomość została pomyślnie wysłana przez Librus Synergia.'
-        );
         onSentSuccess();
         onClose();
       } else {
@@ -424,10 +409,7 @@ export const MessageComposeModal: React.FC<MessageComposeModalProps> = ({
 
         <ScrollView
           ref={scrollViewRef}
-          contentContainerStyle={[
-            styles.scrollContent,
-            { paddingBottom: Math.max(keyboardHeight + 24, 24) },
-          ]}
+          contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={true}>
           {/* Recipient Selector Card */}
@@ -632,7 +614,11 @@ export const MessageComposeModal: React.FC<MessageComposeModalProps> = ({
           )}
 
           {/* Subject & Message Body Card */}
-          <View style={styles.card}>
+          <View
+            style={styles.card}
+            onLayout={(e) => {
+              composeCardYRef.current = e.nativeEvent.layout.y;
+            }}>
             <Text style={styles.fieldLabel}>Temat</Text>
             <TextInput
               value={subject}
@@ -643,20 +629,26 @@ export const MessageComposeModal: React.FC<MessageComposeModalProps> = ({
               style={styles.subjectInput}
             />
 
-            <Text style={[styles.fieldLabel, { marginTop: 4 }]}>
-              Treść wiadomości
-            </Text>
-            <TextInput
-              value={body}
-              onChangeText={setBody}
-              onFocus={handleFocusBody}
-              placeholder="Wpisz treść wiadomości..."
-              placeholderTextColor="#64748b"
-              multiline
-              scrollEnabled={false}
-              textAlignVertical="top"
-              style={styles.bodyInput}
-            />
+            <View
+              onLayout={(e) => {
+                bodyFieldOffsetYRef.current = e.nativeEvent.layout.y;
+              }}
+              style={{ gap: 10 }}>
+              <Text style={[styles.fieldLabel, { marginTop: 4 }]}>
+                Treść wiadomości
+              </Text>
+              <TextInput
+                value={body}
+                onChangeText={setBody}
+                onFocus={handleFocusBody}
+                placeholder="Wpisz treść wiadomości..."
+                placeholderTextColor="#64748b"
+                multiline
+                scrollEnabled={false}
+                textAlignVertical="top"
+                style={styles.bodyInput}
+              />
+            </View>
           </View>
         </ScrollView>
 
