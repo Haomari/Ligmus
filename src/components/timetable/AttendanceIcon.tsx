@@ -107,10 +107,13 @@ const styles = StyleSheet.create({
   iconText: {
     fontSize: 11,
     fontWeight: '800',
-    lineHeight: 14,
+    lineHeight: 13,
+    textAlign: 'center',
+    textAlignVertical: 'center',
+    includeFontPadding: false,
   },
   iconTextMd: {
     fontSize: 13,
-    lineHeight: 16,
+    lineHeight: 15,
   },
 });

@@ -86,10 +86,93 @@ export function formatFreeDayRangeSubtitle(startDate: string, endDate: string): 
   return `${startLabel} – ${formatDateDMY(endDate)}`;
 }
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
 function daysBetweenIso(startIso: string, endIso: string): number {
   const a = parseISODate(startIso);
   const b = parseISODate(endIso);
   return Math.round((b.getTime() - a.getTime()) / (24 * 60 * 60 * 1000));
+}
+
+function normalizeFreeDayReason(reason?: string): string {
+  return (reason || '').trim().toLowerCase();
+}
+
+function areFreeDayReasonsCompatible(a?: string, b?: string): boolean {
+  const na = normalizeFreeDayReason(a);
+  const nb = normalizeFreeDayReason(b);
+  return na === nb || !na || !nb;
+}
+
+function pickRicherFreeDayReason(a?: string, b?: string): string {
+  const ta = (a || '').trim();
+  const tb = (b || '').trim();
+  if (!ta) return tb;
+  if (!tb) return ta;
+  return tb.length > ta.length ? tb : ta;
+}
+
+function buildFreeDayGroupId(startDate: string, endDate: string, reason?: string): string {
+  const reasonSlug = (reason || 'free')
+    .toLowerCase()
+    .replace(/\s+/g, '_')
+    .slice(0, 40);
+  return startDate === endDate
+    ? `free_day:${startDate}:${reasonSlug}`
+    : `free_day:${startDate}:${endDate}:${reasonSlug}`;
+}
+
+interface FreeDaySpanInfo {
+  startDate: string;
+  endDate: string;
+  reason: string;
+}
+
+function extractFreeDaySpanFromItem(item: ActivityFeedItem): FreeDaySpanInfo | null {
+  let startDate = item.targetParams?.startDate || '';
+  let endDate = item.targetParams?.endDate || '';
+
+  if (!ISO_DATE_RE.test(startDate) || !ISO_DATE_RE.test(endDate)) {
+    const parts = item.id.split(':');
+    if (parts.length >= 2 && ISO_DATE_RE.test(parts[1])) {
+      if (!ISO_DATE_RE.test(startDate)) startDate = parts[1];
+      if (!ISO_DATE_RE.test(endDate)) {
+        endDate = parts.length >= 3 && ISO_DATE_RE.test(parts[2]) ? parts[2] : parts[1];
+      }
+    }
+  }
+
+  if (!ISO_DATE_RE.test(startDate)) {
+    startDate = extractDatePart(item.date);
+  }
+  if (!ISO_DATE_RE.test(endDate)) {
+    endDate = startDate;
+  }
+  if (!ISO_DATE_RE.test(startDate)) {
+    return null;
+  }
+  if (endDate < startDate) {
+    endDate = startDate;
+  }
+
+  return {
+    startDate,
+    endDate,
+    reason: (item.targetParams?.reason || '').trim(),
+  };
+}
+
+function shouldMergeFreeDaySpans(a: FreeDaySpanInfo, b: FreeDaySpanInfo): boolean {
+  // Overlapping date ranges always represent the same break
+  if (a.startDate <= b.endDate && b.startDate <= a.endDate) {
+    return true;
+  }
+  // Adjacent days (including across a weekend <= 3 days gap) merge when reasons are compatible
+  const gap =
+    a.endDate < b.startDate
+      ? daysBetweenIso(a.endDate, b.startDate)
+      : daysBetweenIso(b.endDate, a.startDate);
+  return gap <= 3 && areFreeDayReasonsCompatible(a.reason, b.reason);
 }
 
 /**
@@ -237,9 +320,10 @@ export function reconcileActivityFeed(input: ActivitySyncInput): ActivityFeedIte
     );
   }
 
-  // Collect all known free school days from Terminarz + Timetable
+  // Collect all known free school days from Terminarz + Timetable (including past days
+  // of an ongoing multi-day break so the span start date stays anchored as days advance)
   const allFreeDayDates = new Set<string>();
-  const upcomingFreeDayMap = new Map<
+  const allFreeDayMap = new Map<
     string,
     { date: string; reason?: string; addedAt?: string; terminarzId?: string }
   >();
@@ -247,12 +331,11 @@ export function reconcileActivityFeed(input: ActivitySyncInput): ActivityFeedIte
   for (const ev of input.terminarzEvents ?? []) {
     if (!ev.date || ev.category !== 'free_day') continue;
     allFreeDayDates.add(ev.date);
-    if (ev.date < todayIso) continue;
     const cleanedReason = cleanFreeDayReason(ev.displayType || ev.description);
-    const existing = upcomingFreeDayMap.get(ev.date);
-    upcomingFreeDayMap.set(ev.date, {
+    const existing = allFreeDayMap.get(ev.date);
+    allFreeDayMap.set(ev.date, {
       date: ev.date,
-      reason: cleanedReason || existing?.reason,
+      reason: pickRicherFreeDayReason(existing?.reason, cleanedReason) || undefined,
       addedAt: ev.addedAt || existing?.addedAt,
       terminarzId: ev.id || existing?.terminarzId,
     });
@@ -270,13 +353,12 @@ export function reconcileActivityFeed(input: ActivitySyncInput): ActivityFeedIte
       if (!dayIsFree) continue;
 
       allFreeDayDates.add(day.date);
-      if (day.date < todayIso) continue;
 
-      const existing = upcomingFreeDayMap.get(day.date);
+      const existing = allFreeDayMap.get(day.date);
       const dayReason = cleanFreeDayReason(day.freeDayLabel);
-      upcomingFreeDayMap.set(day.date, {
+      allFreeDayMap.set(day.date, {
         date: day.date,
-        reason: existing?.reason || dayReason,
+        reason: pickRicherFreeDayReason(existing?.reason, dayReason) || undefined,
         addedAt: existing?.addedAt,
         terminarzId: existing?.terminarzId,
       });
@@ -338,7 +420,7 @@ export function reconcileActivityFeed(input: ActivitySyncInput): ActivityFeedIte
   }
 
   // 5b. Grouped Free School Days (linked to Terminarz dates & holiday reason)
-  const sortedFreeDays = Array.from(upcomingFreeDayMap.values()).sort((a, b) =>
+  const sortedFreeDays = Array.from(allFreeDayMap.values()).sort((a, b) =>
     a.date.localeCompare(b.date)
   );
   interface FreeDayRangeGroup {
@@ -348,23 +430,21 @@ export function reconcileActivityFeed(input: ActivitySyncInput): ActivityFeedIte
     addedAt?: string;
     terminarzId?: string;
   }
-  const freeDayGroups: FreeDayRangeGroup[] = [];
+  const allFreeDayGroups: FreeDayRangeGroup[] = [];
   for (const entry of sortedFreeDays) {
-    const prev = freeDayGroups[freeDayGroups.length - 1];
-    const prevNormReason = (prev?.reason || '').trim().toLowerCase();
-    const currNormReason = (entry.reason || '').trim().toLowerCase();
-    // Merge only consecutive/adjacent school days (<= 3 days apart across weekend) with the same Terminarz reason
+    const prev = allFreeDayGroups[allFreeDayGroups.length - 1];
+    // Merge consecutive/adjacent school days (<= 3 days apart across weekend) with compatible reasons
     if (
       prev &&
-      prevNormReason === currNormReason &&
+      areFreeDayReasonsCompatible(prev.reason, entry.reason) &&
       daysBetweenIso(prev.endDate, entry.date) <= 3
     ) {
       prev.endDate = entry.date;
-      if (!prev.reason && entry.reason) prev.reason = entry.reason;
+      prev.reason = pickRicherFreeDayReason(prev.reason, entry.reason) || undefined;
       if (!prev.addedAt && entry.addedAt) prev.addedAt = entry.addedAt;
       if (!prev.terminarzId && entry.terminarzId) prev.terminarzId = entry.terminarzId;
     } else {
-      freeDayGroups.push({
+      allFreeDayGroups.push({
         startDate: entry.date,
         endDate: entry.date,
         reason: entry.reason,
@@ -372,6 +452,18 @@ export function reconcileActivityFeed(input: ActivitySyncInput): ActivityFeedIte
         terminarzId: entry.terminarzId,
       });
     }
+  }
+
+  // Keep only ongoing or upcoming breaks (anchored to their original startDate)
+  const freeDayGroups = allFreeDayGroups.filter((group) => group.endDate >= todayIso);
+
+  // Collect previously persisted free_day spans so an ongoing break never re-emits
+  // a shrinking duplicate if its earliest days have already scrolled out of cache
+  const storedFreeDaySpans: FreeDaySpanInfo[] = [];
+  for (const oldItem of store.items) {
+    if (!oldItem.id.startsWith('free_day:')) continue;
+    const span = extractFreeDaySpanFromItem(oldItem);
+    if (span) storedFreeDaySpans.push(span);
   }
 
   const activeFreeDayRanges: {
@@ -382,25 +474,45 @@ export function reconcileActivityFeed(input: ActivitySyncInput): ActivityFeedIte
     id: string;
   }[] = [];
   for (const group of freeDayGroups) {
-    const reasonSlug = (group.reason || 'free')
-      .toLowerCase()
-      .replace(/\s+/g, '_')
-      .slice(0, 40);
-    const groupId =
-      group.startDate === group.endDate
-        ? `free_day:${group.startDate}:${reasonSlug}`
-        : `free_day:${group.startDate}:${group.endDate}:${reasonSlug}`;
-    const subtitle = formatFreeDayRangeSubtitle(group.startDate, group.endDate);
+    let anchoredStart = group.startDate;
+    let anchoredEnd = group.endDate;
+    let anchoredReason = group.reason || '';
+    let matchedExistingSpan = false;
+
+    for (const storedSpan of storedFreeDaySpans) {
+      if (
+        shouldMergeFreeDaySpans(
+          { startDate: anchoredStart, endDate: anchoredEnd, reason: anchoredReason },
+          storedSpan
+        )
+      ) {
+        matchedExistingSpan = true;
+        if (storedSpan.startDate < anchoredStart) anchoredStart = storedSpan.startDate;
+        if (storedSpan.endDate > anchoredEnd) anchoredEnd = storedSpan.endDate;
+        anchoredReason = pickRicherFreeDayReason(anchoredReason, storedSpan.reason);
+      }
+    }
+
+    const groupId = buildFreeDayGroupId(anchoredStart, anchoredEnd, anchoredReason);
+    const subtitle = formatFreeDayRangeSubtitle(anchoredStart, anchoredEnd);
     activeFreeDayRanges.push({
-      startDate: group.startDate,
-      endDate: group.endDate,
-      reason: group.reason,
+      startDate: anchoredStart,
+      endDate: anchoredEnd,
+      reason: anchoredReason || undefined,
       subtitle,
       id: groupId,
     });
 
-    const addedDate = extractDatePart(group.addedAt) || group.startDate;
+    if (matchedExistingSpan) {
+      // Existing card covers this ongoing break; mark its canonical ID seen and let the
+      // cleanup/merge pass below update/collapse stored cards in-place without re-alerting.
+      seenSet.add(groupId);
+      continue;
+    }
+
+    const addedDate = extractDatePart(group.addedAt) || anchoredStart;
     const title = 'Dzień wolny od szkoły';
+    const isOngoingToday = anchoredStart <= todayIso && anchoredEnd >= todayIso;
 
     considerCandidate(
       {
@@ -410,18 +522,18 @@ export function reconcileActivityFeed(input: ActivitySyncInput): ActivityFeedIte
         subtitle,
         badgeText: 'Wolne',
         accentColor: '#ef4444',
-        date: group.startDate,
-        timestamp: parseSortableTimestamp(group.addedAt || group.startDate, nowMs),
+        date: anchoredStart,
+        timestamp: parseSortableTimestamp(group.addedAt || anchoredStart, nowMs),
         targetRoute: '/timetable',
         targetParams: {
-          date: group.startDate,
-          startDate: group.startDate,
-          endDate: group.endDate,
-          reason: group.reason || '',
+          date: anchoredStart,
+          startDate: anchoredStart,
+          endDate: anchoredEnd,
+          reason: anchoredReason,
           openFreeDayModal: '1',
         },
       },
-      addedDate === todayIso || group.startDate === todayIso ? todayIso : addedDate
+      addedDate === todayIso || isOngoingToday ? todayIso : addedDate
     );
   }
 
@@ -478,48 +590,65 @@ export function reconcileActivityFeed(input: ActivitySyncInput): ActivityFeedIte
           return false;
         }
       }
-      // Purge older partial free_day cards that are now superseded by a wider/updated FreeDayRangeGroup
-      if (oldItem.id.startsWith('free_day:')) {
-        const superseded = activeFreeDayRanges.some(
-          (r) =>
-            r.id !== oldItem.id &&
-            oldItem.date >= r.startDate &&
-            oldItem.date <= r.endDate
-        );
-        if (superseded) {
-          purgedOldItems = true;
-          return false;
-        }
-      }
       return true;
     })
     .map((oldItem) => {
       if (oldItem.id.startsWith('free_day:')) {
-        const matchingRange = activeFreeDayRanges.find(
-          (r) =>
-            r.id === oldItem.id ||
-            (oldItem.date >= r.startDate && oldItem.date <= r.endDate)
+        const oldSpan = extractFreeDaySpanFromItem(oldItem);
+        const matchingRange = oldSpan
+          ? activeFreeDayRanges.find((r) =>
+              shouldMergeFreeDaySpans(oldSpan, {
+                startDate: r.startDate,
+                endDate: r.endDate,
+                reason: r.reason || '',
+              })
+            )
+          : undefined;
+        const mergedStart =
+          oldSpan && matchingRange
+            ? oldSpan.startDate < matchingRange.startDate
+              ? oldSpan.startDate
+              : matchingRange.startDate
+            : matchingRange?.startDate || oldSpan?.startDate || oldItem.date;
+        const mergedEnd =
+          oldSpan && matchingRange
+            ? oldSpan.endDate > matchingRange.endDate
+              ? oldSpan.endDate
+              : matchingRange.endDate
+            : matchingRange?.endDate || oldSpan?.endDate || oldItem.date;
+        const mergedReason = pickRicherFreeDayReason(
+          oldSpan?.reason || oldItem.targetParams?.reason,
+          matchingRange?.reason
         );
-        const cleanSub = matchingRange
-          ? matchingRange.subtitle
+        const canonicalId = buildFreeDayGroupId(mergedStart, mergedEnd, mergedReason);
+        const cleanSub = ISO_DATE_RE.test(mergedStart)
+          ? formatFreeDayRangeSubtitle(mergedStart, mergedEnd)
           : oldItem.subtitle.replace(/^Terminarz\s*•\s*/i, '');
         const nextParams: Record<string, string> = {
           ...(oldItem.targetParams ?? {}),
-          date: matchingRange?.startDate || oldItem.date,
-          startDate: matchingRange?.startDate || oldItem.targetParams?.startDate || oldItem.date,
-          endDate: matchingRange?.endDate || oldItem.targetParams?.endDate || oldItem.date,
-          reason: matchingRange?.reason || oldItem.targetParams?.reason || '',
+          date: mergedStart,
+          startDate: mergedStart,
+          endDate: mergedEnd,
+          reason: mergedReason,
           openFreeDayModal: '1',
         };
+        seenSet.add(oldItem.id);
+        seenSet.add(canonicalId);
         if (
+          oldItem.id !== canonicalId ||
+          oldItem.date !== mergedStart ||
           oldItem.title !== 'Dzień wolny od szkoły' ||
           oldItem.subtitle !== cleanSub ||
           oldItem.targetParams?.openFreeDayModal !== '1' ||
-          oldItem.targetParams?.reason !== nextParams.reason
+          oldItem.targetParams?.startDate !== mergedStart ||
+          oldItem.targetParams?.endDate !== mergedEnd ||
+          oldItem.targetParams?.reason !== mergedReason
         ) {
           purgedOldItems = true;
           return {
             ...oldItem,
+            id: canonicalId,
+            date: mergedStart,
             title: 'Dzień wolny od szkoły',
             subtitle: cleanSub,
             targetParams: nextParams,
@@ -529,18 +658,104 @@ export function reconcileActivityFeed(input: ActivitySyncInput): ActivityFeedIte
       return oldItem;
     });
 
-  // Merge with existing stored items (deduplicated by ID), newest-first
-  const existingMap = new Map<string, ActivityFeedItem>();
-  for (const item of discovered) {
-    existingMap.set(item.id, item);
-  }
-  for (const oldItem of cleanedStoredItems) {
-    if (!existingMap.has(oldItem.id)) {
-      existingMap.set(oldItem.id, oldItem);
+  // Merge with existing stored items (deduplicated by ID), and collapse any overlapping/shrinking free_day duplicates
+  const nonFreeDayMap = new Map<string, ActivityFeedItem>();
+  const rawFreeDayItems: ActivityFeedItem[] = [];
+
+  for (const item of [...discovered, ...cleanedStoredItems]) {
+    if (item.id.startsWith('free_day:')) {
+      rawFreeDayItems.push(item);
+    } else if (!nonFreeDayMap.has(item.id)) {
+      nonFreeDayMap.set(item.id, item);
     }
   }
 
-  const mergedItems = Array.from(existingMap.values())
+  interface MergedFreeDayBucket {
+    span: FreeDaySpanInfo;
+    item: ActivityFeedItem;
+    count: number;
+  }
+  const freeDayBuckets: MergedFreeDayBucket[] = [];
+  const sortedFreeDayItems = [...rawFreeDayItems].sort((a, b) => {
+    const sa = extractFreeDaySpanFromItem(a);
+    const sb = extractFreeDaySpanFromItem(b);
+    const startCmp = (sa?.startDate || a.date).localeCompare(sb?.startDate || b.date);
+    if (startCmp !== 0) return startCmp;
+    const endCmp = (sb?.endDate || b.date).localeCompare(sa?.endDate || a.date);
+    if (endCmp !== 0) return endCmp;
+    return a.timestamp - b.timestamp;
+  });
+
+  for (const item of sortedFreeDayItems) {
+    const span = extractFreeDaySpanFromItem(item);
+    if (!span) {
+      if (!nonFreeDayMap.has(item.id)) {
+        nonFreeDayMap.set(item.id, item);
+      }
+      continue;
+    }
+
+    const existingBucket = freeDayBuckets.find((b) => shouldMergeFreeDaySpans(b.span, span));
+    if (existingBucket) {
+      purgedOldItems = true;
+      seenSet.add(item.id);
+      if (span.startDate < existingBucket.span.startDate) {
+        existingBucket.span.startDate = span.startDate;
+      }
+      if (span.endDate > existingBucket.span.endDate) {
+        existingBucket.span.endDate = span.endDate;
+      }
+      existingBucket.span.reason = pickRicherFreeDayReason(
+        existingBucket.span.reason,
+        span.reason
+      );
+      // Keep the earliest recorded timestamp so collapsed duplicates stay at the original announcement date
+      if (item.timestamp < existingBucket.item.timestamp) {
+        existingBucket.item = { ...existingBucket.item, timestamp: item.timestamp };
+      }
+      existingBucket.count += 1;
+    } else {
+      freeDayBuckets.push({
+        span: { ...span },
+        item,
+        count: 1,
+      });
+    }
+  }
+
+  const collapsedFreeDayItems: ActivityFeedItem[] = freeDayBuckets.map(({ span, item }) => {
+    const canonicalId = buildFreeDayGroupId(span.startDate, span.endDate, span.reason);
+    const subtitle = formatFreeDayRangeSubtitle(span.startDate, span.endDate);
+    seenSet.add(item.id);
+    seenSet.add(canonicalId);
+    if (
+      item.id !== canonicalId ||
+      item.date !== span.startDate ||
+      item.subtitle !== subtitle ||
+      item.targetParams?.startDate !== span.startDate ||
+      item.targetParams?.endDate !== span.endDate ||
+      item.targetParams?.reason !== span.reason
+    ) {
+      purgedOldItems = true;
+    }
+    return {
+      ...item,
+      id: canonicalId,
+      title: 'Dzień wolny od szkoły',
+      subtitle,
+      date: span.startDate,
+      targetParams: {
+        ...(item.targetParams ?? {}),
+        date: span.startDate,
+        startDate: span.startDate,
+        endDate: span.endDate,
+        reason: span.reason,
+        openFreeDayModal: '1',
+      },
+    };
+  });
+
+  const mergedItems = [...nonFreeDayMap.values(), ...collapsedFreeDayItems]
     .sort((a, b) => b.timestamp - a.timestamp)
     .slice(0, 150);
 
