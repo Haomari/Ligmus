@@ -72,8 +72,23 @@ import {
   UpdateCheckResult,
 } from '@/services/updateService';
 import { UpdateModal } from '@/components/update-modal';
+import { GradeCaseModal } from '@/components/grade-case-modal';
+import {
+  createMockPreviewGradeCase,
+  getGradeCaseTierMeta,
+  GradeSoundTier,
+  PendingGradeCase,
+} from '@/services/ohnePixelMod';
+import {
+  DEFAULT_GRADE_SOUND_LABELS,
+  pickCustomGradeSoundAsync,
+  previewGradeSoundAsync,
+  resetCustomGradeSound,
+  stopPreviewGradeSound,
+} from '@/services/ohnePixelSounds';
 
 const MAX_EXCUSE_PRESETS = 8;
+const GRADE_SOUND_TIERS: GradeSoundTier[] = [1, 2, 3, 4, 5, 6];
 
 export default function SettingsScreen() {
   const router = useRouter();
@@ -92,6 +107,8 @@ export default function SettingsScreen() {
     savedLogin,
     openCredentialsModal,
     logout,
+    ohnePixelSettings,
+    updateOhnePixelSettings,
   } = useLibrus();
 
   const [syncSettings, setSyncSettings] = useState<SyncSettings>(DEFAULT_SYNC_SETTINGS);
@@ -133,6 +150,11 @@ export default function SettingsScreen() {
   const [diagModalVisible, setDiagModalVisible] = useState(false);
   const [diagLogs, setDiagLogs] = useState<DiagnosticLogEntry[]>(() => getDiagnosticLogs());
   const [copiedLogs, setCopiedLogs] = useState(false);
+  const [showOhnePixelSounds, setShowOhnePixelSounds] = useState(false);
+  const [previewCaseItem, setPreviewCaseItem] = useState<PendingGradeCase | null>(null);
+  const [previewForcedTier, setPreviewForcedTier] = useState<GradeSoundTier | undefined>(
+    undefined
+  );
 
   useEffect(() => {
     getSyncSettings().then((loaded) => {
@@ -149,6 +171,7 @@ export default function SettingsScreen() {
     return () => {
       unsubAutoUpdate();
       unsubDiagLogs();
+      stopPreviewGradeSound();
     };
   }, []);
 
@@ -598,6 +621,27 @@ export default function SettingsScreen() {
         },
       ]
     );
+  };
+
+  const handlePickCustomGradeSound = async (tier: GradeSoundTier) => {
+    const res = await pickCustomGradeSoundAsync(tier);
+    if (res.canceled) return;
+    if (res.ok) {
+      setToastMessage(`Ustawiono dźwięk dla oceny ${tier}: ${res.name}`);
+    } else if (res.error) {
+      Alert.alert('Błąd importu dźwięku', res.error);
+    }
+  };
+
+  const handleResetCustomGradeSound = (tier: GradeSoundTier) => {
+    resetCustomGradeSound(tier);
+    setToastMessage(`Przywrócono domyślny dźwięk dla oceny ${tier}`);
+  };
+
+  const handleOpenPreviewCase = (tier?: GradeSoundTier) => {
+    stopPreviewGradeSound();
+    setPreviewForcedTier(tier);
+    setPreviewCaseItem(createMockPreviewGradeCase(tier));
   };
 
   const autoSignature = formatShortStudentSignature(student?.name);
@@ -1106,6 +1150,207 @@ export default function SettingsScreen() {
                         )}
                         <Text style={styles.notifActionBtnText}>Sprawdź teraz</Text>
                       </TouchableOpacity>
+                    </View>
+                  </>
+                )}
+              </>
+            )}
+          </View>
+        </View>
+
+        {/* ohnePixel mod (CS:GO Grade Case Opening) */}
+        <View style={styles.section}>
+          <Text style={styles.sectionHeader}>ohnePixel mod</Text>
+          <View style={styles.card}>
+            <View style={styles.switchRow}>
+              <View style={styles.switchTextCol}>
+                <View style={styles.ohneTitleRow}>
+                  <Ionicons name="sparkles" size={16} color="#fbbf24" />
+                  <Text style={styles.switchTitle}>ohnePixel mod</Text>
+                </View>
+                <Text style={styles.switchDesc}>
+                  Nowe oceny liczbowe otwierają się w animacji skrzynki CS:GO. Ukrywa ocenę w
+                  powiadomieniach i aplikacji aż do otwarcia.
+                </Text>
+              </View>
+              <Switch
+                value={ohnePixelSettings.enabled}
+                onValueChange={(val) => {
+                  updateOhnePixelSettings({ enabled: val });
+                  setToastMessage(
+                    val
+                      ? 'Włączono ohnePixel mod'
+                      : 'Wyłączono ohnePixel mod — przywrócono standardowy widok ocen'
+                  );
+                }}
+                trackColor={{ false: '#334155', true: '#d97706' }}
+                thumbColor={ohnePixelSettings.enabled ? '#fde68a' : '#94a3b8'}
+              />
+            </View>
+
+            {ohnePixelSettings.enabled && (
+              <>
+                <View style={styles.divider} />
+
+                <View style={styles.switchRow}>
+                  <View style={styles.switchTextCol}>
+                    <Text style={styles.switchTitle}>Dźwięki skrzynki</Text>
+                    <Text style={styles.switchDesc}>
+                      Kliknięcia ruletki i efekty dla ocen 1–6 (respektuje tryb cichy telefonu)
+                    </Text>
+                  </View>
+                  <Switch
+                    value={ohnePixelSettings.soundEnabled}
+                    onValueChange={(val) => {
+                      if (!val) stopPreviewGradeSound();
+                      updateOhnePixelSettings({ soundEnabled: val });
+                    }}
+                    trackColor={{ false: '#334155', true: '#0284c7' }}
+                    thumbColor={ohnePixelSettings.soundEnabled ? '#38bdf8' : '#94a3b8'}
+                  />
+                </View>
+
+                <View style={styles.divider} />
+
+                <View style={styles.switchRow}>
+                  <View style={styles.switchTextCol}>
+                    <Text style={styles.switchTitle}>Wibracje (haptics)</Text>
+                    <Text style={styles.switchDesc}>
+                      Wyczuwalne kliknięcia przy mijaniu ocen oraz wibracja przy odkryciu
+                    </Text>
+                  </View>
+                  <Switch
+                    value={ohnePixelSettings.hapticsEnabled}
+                    onValueChange={(val) => {
+                      updateOhnePixelSettings({ hapticsEnabled: val });
+                    }}
+                    trackColor={{ false: '#334155', true: '#0284c7' }}
+                    thumbColor={ohnePixelSettings.hapticsEnabled ? '#38bdf8' : '#94a3b8'}
+                  />
+                </View>
+
+                <View style={styles.divider} />
+
+                <TouchableOpacity
+                  activeOpacity={0.78}
+                  onPress={() => setShowOhnePixelSounds((prev) => !prev)}
+                  style={styles.actionRow}>
+                  <Ionicons name="musical-notes-outline" size={19} color="#fbbf24" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.actionTitle}>Dźwięki ocen (1–6)</Text>
+                    <Text style={styles.actionSubText}>
+                      {Object.keys(ohnePixelSettings.customSounds).length > 0
+                        ? `Własne klipy: ${Object.keys(ohnePixelSettings.customSounds).length} z 6`
+                        : 'Domyślne dźwięki — dotknij, aby podmienić własnymi plikami .mp3 / .wav'}
+                    </Text>
+                  </View>
+                  <Ionicons
+                    name={showOhnePixelSounds ? 'chevron-up' : 'chevron-down'}
+                    size={18}
+                    color="#94a3b8"
+                  />
+                </TouchableOpacity>
+
+                {showOhnePixelSounds && (
+                  <View style={styles.soundSlotsList}>
+                    {GRADE_SOUND_TIERS.map((tier) => {
+                      const meta = getGradeCaseTierMeta(String(tier));
+                      const custom = ohnePixelSettings.customSounds[tier];
+                      return (
+                        <View key={tier} style={styles.soundSlotRow}>
+                          <View
+                            style={[
+                              styles.soundSlotBadge,
+                              {
+                                backgroundColor: meta.bgTint,
+                                borderColor: `${meta.accent}77`,
+                              },
+                            ]}>
+                            <Text style={[styles.soundSlotBadgeText, { color: meta.accent }]}>
+                              {tier === 6 ? '6★' : String(tier)}
+                            </Text>
+                          </View>
+
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.soundSlotTitle}>Ocena {tier}</Text>
+                            <Text style={styles.soundSlotSub} numberOfLines={1}>
+                              {custom ? custom.name : DEFAULT_GRADE_SOUND_LABELS[tier]}
+                            </Text>
+                          </View>
+
+                          <View style={styles.soundSlotActions}>
+                            <TouchableOpacity
+                              activeOpacity={0.78}
+                              onPress={() => void previewGradeSoundAsync(tier)}
+                              style={styles.soundSlotBtn}
+                              accessibilityLabel={`Odtwórz dźwięk dla oceny ${tier}`}>
+                              <Ionicons name="play" size={14} color="#38bdf8" />
+                            </TouchableOpacity>
+
+                            <TouchableOpacity
+                              activeOpacity={0.78}
+                              onPress={() => void handlePickCustomGradeSound(tier)}
+                              style={styles.soundSlotBtn}
+                              accessibilityLabel={`Wybierz własny dźwięk dla oceny ${tier}`}>
+                              <Ionicons name="folder-open-outline" size={14} color="#fbbf24" />
+                            </TouchableOpacity>
+
+                            {custom && (
+                              <TouchableOpacity
+                                activeOpacity={0.78}
+                                onPress={() => handleResetCustomGradeSound(tier)}
+                                style={styles.soundSlotBtn}
+                                accessibilityLabel={`Przywróć domyślny dźwięk dla oceny ${tier}`}>
+                                <Ionicons name="refresh-outline" size={14} color="#94a3b8" />
+                              </TouchableOpacity>
+                            )}
+                          </View>
+                        </View>
+                      );
+                    })}
+                  </View>
+                )}
+
+                {showBetaNotificationControls && (
+                  <>
+                    <View style={styles.divider} />
+                    <View style={styles.ohneTestBlock}>
+                      <View style={styles.ohneTestHeader}>
+                        <Ionicons name="flask-outline" size={15} color="#fbbf24" />
+                        <Text style={styles.ohneTestTitle}>
+                          Przetestuj skrzynkę (podgląd Beta)
+                        </Text>
+                      </View>
+                      <View style={styles.ohneTestChipsRow}>
+                        <TouchableOpacity
+                          activeOpacity={0.8}
+                          onPress={() => handleOpenPreviewCase(undefined)}
+                          style={[styles.ohneTestChip, styles.ohneTestChipRandom]}>
+                          <Ionicons name="shuffle" size={13} color="#fbbf24" />
+                          <Text style={styles.ohneTestChipRandomText}>Losowa</Text>
+                        </TouchableOpacity>
+
+                        {GRADE_SOUND_TIERS.map((tier) => {
+                          const meta = getGradeCaseTierMeta(String(tier));
+                          return (
+                            <TouchableOpacity
+                              key={`preview-${tier}`}
+                              activeOpacity={0.8}
+                              onPress={() => handleOpenPreviewCase(tier)}
+                              style={[
+                                styles.ohneTestChip,
+                                {
+                                  borderColor: `${meta.accent}66`,
+                                  backgroundColor: meta.bgTint,
+                                },
+                              ]}>
+                              <Text style={[styles.ohneTestChipText, { color: meta.accent }]}>
+                                {tier === 6 ? '6★' : String(tier)}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
                     </View>
                   </>
                 )}
@@ -1628,6 +1873,15 @@ export default function SettingsScreen() {
           </View>
         </View>
       </Modal>
+
+      <GradeCaseModal
+        visible={Boolean(previewCaseItem)}
+        caseItem={previewCaseItem}
+        onReplayPreview={() =>
+          setPreviewCaseItem(createMockPreviewGradeCase(previewForcedTier))
+        }
+        onClose={() => setPreviewCaseItem(null)}
+      />
 
       <UpdateModal
         visible={Boolean(updateModalInfo)}
@@ -2507,5 +2761,106 @@ const styles = StyleSheet.create({
     padding: 8,
     marginTop: 2,
     fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+  },
+  ohneTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  soundSlotsList: {
+    marginTop: 10,
+    gap: 8,
+  },
+  soundSlotRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#0f172a',
+    borderWidth: 1,
+    borderColor: '#334155',
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  soundSlotBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: 9,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  soundSlotBadgeText: {
+    fontSize: 13.5,
+    fontWeight: '900',
+    includeFontPadding: false,
+  },
+  soundSlotTitle: {
+    color: '#f8fafc',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  soundSlotSub: {
+    color: '#94a3b8',
+    fontSize: 11.5,
+    marginTop: 1,
+  },
+  soundSlotActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  soundSlotBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    backgroundColor: '#1e293b',
+    borderWidth: 1,
+    borderColor: '#334155',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ohneTestBlock: {
+    gap: 10,
+  },
+  ohneTestHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  ohneTestTitle: {
+    color: '#fde68a',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  ohneTestChipsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 7,
+  },
+  ohneTestChip: {
+    minWidth: 38,
+    height: 34,
+    paddingHorizontal: 10,
+    borderRadius: 9,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
+    gap: 5,
+  },
+  ohneTestChipRandom: {
+    backgroundColor: 'rgba(245, 158, 11, 0.16)',
+    borderColor: 'rgba(245, 158, 11, 0.55)',
+  },
+  ohneTestChipRandomText: {
+    color: '#fbbf24',
+    fontSize: 12.5,
+    fontWeight: '800',
+  },
+  ohneTestChipText: {
+    fontSize: 13,
+    fontWeight: '800',
+    includeFontPadding: false,
   },
 });

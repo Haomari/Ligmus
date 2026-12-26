@@ -2,14 +2,14 @@
   "expo": {
     "name": "Ligmus",
     "slug": "Ligmus",
-    "version": "1.1.2",
+    "version": "1.1.3-beta.1",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "ligmus",
     "userInterfaceStyle": "automatic",
     "ios": {
       "bundleIdentifier": "com.haomari.ligmus",
-      "buildNumber": "11",
+      "buildNumber": "12",
       "supportsTablet": true,
       "icon": "./assets/images/icon.png",
       "infoPlist": {
@@ -30,7 +30,7 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.anonymous.Ligmus",
-      "versionCode": 11,
+      "versionCode": 12,
       "permissions": [
         "NOTIFICATIONS",
         "POST_NOTIFICATIONS",
@@ -74,7 +74,16 @@
         }
       ],
       "expo-background-task",
-      "./plugins/withProguardKeepRules"
+      "./plugins/withProguardKeepRules",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": false,
+          "recordAudioAndroid": false,
+          "enableBackgroundRecording": false,
+          "enableBackgroundPlayback": false
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

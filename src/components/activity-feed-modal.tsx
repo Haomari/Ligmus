@@ -59,12 +59,14 @@ interface ActivityEventCardProps {
   item: ActivityFeedItem;
   onPress: (item: ActivityFeedItem) => void;
   wideHalf?: boolean;
+  isUnrevealedGrade?: boolean;
 }
 
 export const ActivityEventCard: React.FC<ActivityEventCardProps> = ({
   item,
   onPress,
   wideHalf,
+  isUnrevealedGrade = false,
 }) => {
   const meta = getActivityKindMeta(item.kind);
   const isFreeDayItem =
@@ -74,35 +76,44 @@ export const ActivityEventCard: React.FC<ActivityEventCardProps> = ({
     (item.kind === 'grade' ||
       item.kind === 'attendance' ||
       item.kind === 'terminarz');
+  const displayAccent = isUnrevealedGrade ? '#f59e0b' : item.accentColor;
+  const displayBadgeText = isUnrevealedGrade ? '?' : item.badgeText;
+  const displayKindLabel = isUnrevealedGrade ? 'Skrzynka' : meta.label;
 
   return (
     <TouchableOpacity
       activeOpacity={0.82}
       onPress={() => onPress(item)}
-      style={[styles.eventCard, wideHalf && styles.eventCardWide]}>
+      style={[
+        styles.eventCard,
+        wideHalf && styles.eventCardWide,
+        isUnrevealedGrade && { borderColor: 'rgba(245, 158, 11, 0.55)' },
+      ]}>
       <View
         style={[
           styles.eventBadge,
           {
-            backgroundColor: `${item.accentColor}1F`,
-            borderColor: `${item.accentColor}55`,
+            backgroundColor: isUnrevealedGrade
+              ? 'rgba(245, 158, 11, 0.22)'
+              : `${displayAccent}1F`,
+            borderColor: isUnrevealedGrade ? '#f59e0b' : `${displayAccent}55`,
           },
         ]}>
-        {showTextBadge && item.badgeText ? (
+        {showTextBadge && displayBadgeText ? (
           <Text
             style={[
               styles.eventBadgeText,
-              item.badgeText.length > 3 && { fontSize: 11 },
-              { color: item.accentColor },
+              displayBadgeText.length > 3 && { fontSize: 11 },
+              { color: isUnrevealedGrade ? '#fbbf24' : displayAccent },
             ]}
             numberOfLines={1}>
-            {item.badgeText}
+            {displayBadgeText}
           </Text>
         ) : (
           <Ionicons
             name={isFreeDayItem ? 'sunny-outline' : meta.icon}
             size={18}
-            color={item.accentColor}
+            color={displayAccent}
           />
         )}
       </View>
@@ -116,18 +127,18 @@ export const ActivityEventCard: React.FC<ActivityEventCardProps> = ({
         </View>
         <View style={styles.eventBottomRow}>
           <Text style={styles.eventSubtitle} numberOfLines={1}>
-            {item.subtitle}
+            {isUnrevealedGrade ? 'Nowa ocena — dotknij, aby otworzyć skrzynkę' : item.subtitle}
           </Text>
           <View
             style={[
               styles.kindPill,
               {
-                backgroundColor: `${item.accentColor}17`,
-                borderColor: `${item.accentColor}40`,
+                backgroundColor: `${displayAccent}17`,
+                borderColor: `${displayAccent}40`,
               },
             ]}>
-            <Text style={[styles.kindPillText, { color: item.accentColor }]}>
-              {meta.label}
+            <Text style={[styles.kindPillText, { color: displayAccent }]}>
+              {displayKindLabel}
             </Text>
           </View>
         </View>
@@ -139,6 +150,7 @@ export const ActivityEventCard: React.FC<ActivityEventCardProps> = ({
 interface ActivityFeedModalProps {
   visible: boolean;
   items: ActivityFeedItem[];
+  unrevealedGradeIds?: Set<string>;
   onClose: () => void;
   onSelectItem: (item: ActivityFeedItem) => void;
 }
@@ -146,6 +158,7 @@ interface ActivityFeedModalProps {
 export const ActivityFeedModal: React.FC<ActivityFeedModalProps> = ({
   visible,
   items,
+  unrevealedGradeIds,
   onClose,
   onSelectItem,
 }) => {
@@ -350,13 +363,18 @@ export const ActivityFeedModal: React.FC<ActivityFeedModalProps> = ({
                 </Text>
               </View>
             ) : (
-              filteredItems.map((item) => (
-                <ActivityEventCard
-                  key={item.id}
-                  item={item}
-                  onPress={handleSelectItem}
-                />
-              ))
+              filteredItems.map((item) => {
+                const gradeId = item.kind === 'grade' ? item.targetParams?.gradeId : undefined;
+                const isUnrevealed = Boolean(gradeId && unrevealedGradeIds?.has(gradeId));
+                return (
+                  <ActivityEventCard
+                    key={item.id}
+                    item={item}
+                    isUnrevealedGrade={isUnrevealed}
+                    onPress={handleSelectItem}
+                  />
+                );
+              })
             )}
           </ScrollView>
         </Animated.View>

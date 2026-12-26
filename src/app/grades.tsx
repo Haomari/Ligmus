@@ -9,10 +9,16 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams } from 'expo-router';
 import { useLibrus } from '@/context/LibrusContext';
 import { Grade, SubjectGrades } from '@/types/librus';
 import { GradeDetailsModal, getGradeColor } from '@/components/grade-details-modal';
+import { GradeCaseModal } from '@/components/grade-case-modal';
+import {
+  computeSpoilerFreeSubjectAverage,
+  PendingGradeCase,
+} from '@/services/ohnePixelMod';
 import { resolveGradeKind } from '@/utils/grades';
 import {
   getEffectiveBottomInset,
@@ -20,8 +26,14 @@ import {
 } from '@/constants/layout';
 
 export default function GradesScreen() {
-  const params = useLocalSearchParams<{ subjectId?: string; gradeId?: string }>();
-  const { grades, isLoading, refreshData } = useLibrus();
+  const params = useLocalSearchParams<{
+    subjectId?: string;
+    gradeId?: string;
+    openCase?: string;
+    jumpTs?: string;
+  }>();
+  const { grades, isLoading, refreshData, unrevealedGradeIds, markGradeRevealed } =
+    useLibrus();
   const insets = useSafeAreaInsets();
   const { width: windowWidth } = useWindowDimensions();
   const isWideScreen = windowWidth >= WIDE_LAYOUT_BREAKPOINT;
@@ -29,6 +41,7 @@ export default function GradesScreen() {
   const [selectedSemester, setSelectedSemester] = useState<1 | 2>(1);
   const [hasInitializedSemester, setHasInitializedSemester] = useState(false);
   const handledGradeParamRef = useRef<string | null>(null);
+  const [activeCaseItem, setActiveCaseItem] = useState<PendingGradeCase | null>(null);
 
   // Modal State
   const [modalState, setModalState] = useState<{
@@ -65,13 +78,15 @@ export default function GradesScreen() {
     }
   }, [grades, hasInitializedSemester]);
 
-  // Support deep-linking from "Ostatnia aktywność" (?subjectId=...&gradeId=...)
+  // Support deep-linking from "Ostatnia aktywność" & notifications (?subjectId=...&gradeId=...&openCase=1)
   useEffect(() => {
     const gradeId = typeof params.gradeId === 'string' ? params.gradeId : '';
     const subjectId = typeof params.subjectId === 'string' ? params.subjectId : '';
+    const openCase = typeof params.openCase === 'string' ? params.openCase : '';
+    const jumpTs = typeof params.jumpTs === 'string' ? params.jumpTs : '';
     if (!gradeId || grades.length === 0) return;
 
-    const paramKey = `${subjectId}|${gradeId}`;
+    const paramKey = `${subjectId}|${gradeId}|${openCase}|${jumpTs}`;
     if (handledGradeParamRef.current === paramKey) return;
 
     const targetSubj =
@@ -83,8 +98,22 @@ export default function GradesScreen() {
     if (!targetGrade) return;
 
     handledGradeParamRef.current = paramKey;
+
+    if (unrevealedGradeIds.has(targetGrade.id)) {
+      Promise.resolve().then(() => {
+        setSelectedSemester(targetGrade.semester);
+        setHasInitializedSemester(true);
+        setActiveCaseItem({
+          subjectId: targetSubj.id,
+          subjectName: targetSubj.subjectName,
+          grade: targetGrade,
+        });
+      });
+      return;
+    }
+
     const semGrades = targetSubj.grades
-      .filter((g) => g.semester === targetGrade.semester)
+      .filter((g) => g.semester === targetGrade.semester && !unrevealedGradeIds.has(g.id))
       .sort((a, b) => (new Date(b.date).getTime() || 0) - (new Date(a.date).getTime() || 0));
     const idx = Math.max(
       0,
@@ -97,15 +126,35 @@ export default function GradesScreen() {
       setModalState({
         visible: true,
         subjectName: targetSubj.subjectName,
-        grades: semGrades.length > 0 ? semGrades : targetSubj.grades,
+        grades: semGrades.length > 0 ? semGrades : [targetGrade],
         initialIndex: idx,
       });
     });
-  }, [params.subjectId, params.gradeId, grades]);
+  }, [params.subjectId, params.gradeId, params.openCase, params.jumpTs, grades, unrevealedGradeIds]);
 
-  // Compute total GPA for selected semester
+  const unrevealedCasesList = useMemo<PendingGradeCase[]>(() => {
+    if (unrevealedGradeIds.size === 0) return [];
+    const list: PendingGradeCase[] = [];
+    for (const s of grades) {
+      for (const g of s.grades) {
+        if (unrevealedGradeIds.has(g.id)) {
+          list.push({
+            subjectId: s.id,
+            subjectName: s.subjectName,
+            grade: g,
+          });
+        }
+      }
+    }
+    list.sort(
+      (a, b) => (new Date(b.grade.date).getTime() || 0) - (new Date(a.grade.date).getTime() || 0)
+    );
+    return list;
+  }, [grades, unrevealedGradeIds]);
+
+  // Compute spoiler-free total GPA for selected semester
   const validAverages = grades
-    .map((s) => (selectedSemester === 1 ? s.averageSem1 : s.averageSem2))
+    .map((s) => computeSpoilerFreeSubjectAverage(s, selectedSemester, unrevealedGradeIds))
     .filter((avg): avg is number => avg !== null && avg > 0);
 
   const totalGpa =
@@ -208,6 +257,28 @@ export default function GradesScreen() {
         refreshControl={
           <RefreshControl refreshing={isLoading} onRefresh={refreshData} tintColor="#3b82f6" />
         }>
+        {unrevealedCasesList.length > 0 && (
+          <TouchableOpacity
+            activeOpacity={0.85}
+            onPress={() => setActiveCaseItem(unrevealedCasesList[0])}
+            style={[styles.cratesBanner, isWideScreen && styles.cratesBannerWide]}>
+            <View style={styles.cratesBannerIcon}>
+              <Ionicons name="cube" size={18} color="#fbbf24" />
+            </View>
+            <View style={styles.cratesBannerTextCol}>
+              <Text style={styles.cratesBannerTitle}>
+                {unrevealedCasesList.length === 1
+                  ? '1 nowa skrzynka z oceną!'
+                  : `${unrevealedCasesList.length} nowe skrzynki z ocenami!`}
+              </Text>
+              <Text style={styles.cratesBannerSub} numberOfLines={1}>
+                Dotknij, aby otworzyć w ohnePixel mod
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color="#fbbf24" />
+          </TouchableOpacity>
+        )}
+
         {sortedSubjects.map((subject: SubjectGrades) => {
           const semGrades = subject.grades
             .filter((g) => g.semester === selectedSemester)
@@ -216,8 +287,12 @@ export default function GradesScreen() {
               const timeB = new Date(b.date).getTime() || 0;
               return timeB - timeA;
             });
-          const currentAvg =
-            selectedSemester === 1 ? subject.averageSem1 : subject.averageSem2;
+          const revealedSemGrades = semGrades.filter((g) => !unrevealedGradeIds.has(g.id));
+          const currentAvg = computeSpoilerFreeSubjectAverage(
+            subject,
+            selectedSemester,
+            unrevealedGradeIds
+          );
 
           const hasGrades = semGrades.length > 0;
 
@@ -231,8 +306,16 @@ export default function GradesScreen() {
               activeOpacity={hasGrades ? 0.75 : 1}
               disabled={!hasGrades}
               onPress={() => {
-                if (hasGrades) {
-                  openGradeModal(subject.subjectName, semGrades, 0);
+                if (!hasGrades) return;
+                const firstUnrevealed = semGrades.find((g) => unrevealedGradeIds.has(g.id));
+                if (firstUnrevealed) {
+                  setActiveCaseItem({
+                    subjectId: subject.id,
+                    subjectName: subject.subjectName,
+                    grade: firstUnrevealed,
+                  });
+                } else if (revealedSemGrades.length > 0) {
+                  openGradeModal(subject.subjectName, revealedSemGrades, 0);
                 }
               }}>
               {/* Symmetrical Card Header */}
@@ -264,15 +347,40 @@ export default function GradesScreen() {
               {/* Horizontal Grade Pills (Sorted Newest First) */}
               <View style={styles.pillsRow}>
                 {hasGrades ? (
-                  semGrades.map((g: Grade, idx: number) => {
+                  semGrades.map((g: Grade) => {
+                    const isLockedCrate = unrevealedGradeIds.has(g.id);
+                    if (isLockedCrate) {
+                      return (
+                        <TouchableOpacity
+                          key={g.id}
+                          activeOpacity={0.75}
+                          onPress={() =>
+                            setActiveCaseItem({
+                              subjectId: subject.id,
+                              subjectName: subject.subjectName,
+                              grade: g,
+                            })
+                          }
+                          style={[styles.gradePill, styles.crateGradePill]}>
+                          <Text style={styles.crateGradePillText}>?</Text>
+                        </TouchableOpacity>
+                      );
+                    }
+
                     const gradeColor = getGradeColor(g.value, resolveGradeKind(g));
                     const isImproved = !!g.correction;
+                    const revealedIdx = Math.max(
+                      0,
+                      revealedSemGrades.findIndex((rg) => rg.id === g.id)
+                    );
 
                     return (
                       <TouchableOpacity
                         key={g.id}
                         activeOpacity={0.7}
-                        onPress={() => openGradeModal(subject.subjectName, semGrades, idx)}
+                        onPress={() =>
+                          openGradeModal(subject.subjectName, revealedSemGrades, revealedIdx)
+                        }
                         style={[
                           styles.gradePill,
                           {
@@ -304,6 +412,49 @@ export default function GradesScreen() {
         grades={modalState.grades}
         initialIndex={modalState.initialIndex}
         onClose={closeModal}
+      />
+
+      {/* ohnePixel mod CS:GO Case-Opening Modal */}
+      <GradeCaseModal
+        visible={Boolean(activeCaseItem)}
+        caseItem={activeCaseItem}
+        remainingCount={
+          activeCaseItem
+            ? unrevealedCasesList.filter((c) => c.grade.id !== activeCaseItem.grade.id).length
+            : 0
+        }
+        onRevealed={(revealedItem) => {
+          markGradeRevealed(revealedItem.grade.id);
+        }}
+        onNextCase={() => {
+          const next = unrevealedCasesList.find(
+            (c) => c.grade.id !== activeCaseItem?.grade.id
+          );
+          if (next) {
+            setSelectedSemester(next.grade.semester);
+            setActiveCaseItem(next);
+          } else {
+            setActiveCaseItem(null);
+          }
+        }}
+        onOpenDetails={(item) => {
+          setActiveCaseItem(null);
+          const subj = grades.find((s) => s.id === item.subjectId);
+          if (!subj) return;
+          const semGrades = subj.grades
+            .filter(
+              (g) =>
+                g.semester === item.grade.semester &&
+                (g.id === item.grade.id || !unrevealedGradeIds.has(g.id))
+            )
+            .sort((a, b) => (new Date(b.date).getTime() || 0) - (new Date(a.date).getTime() || 0));
+          const idx = Math.max(
+            0,
+            semGrades.findIndex((g) => g.id === item.grade.id)
+          );
+          openGradeModal(subj.subjectName, semGrades.length > 0 ? semGrades : [item.grade], idx);
+        }}
+        onClose={() => setActiveCaseItem(null)}
       />
     </SafeAreaView>
   );
@@ -439,6 +590,57 @@ const styles = StyleSheet.create({
   gradePillText: {
     fontSize: 15,
     fontWeight: '800',
+  },
+  crateGradePill: {
+    backgroundColor: 'rgba(245, 158, 11, 0.22)',
+    borderColor: '#f59e0b',
+    borderWidth: 1.5,
+  },
+  crateGradePillText: {
+    fontSize: 17,
+    fontWeight: '900',
+    color: '#fbbf24',
+    includeFontPadding: false,
+  },
+  cratesBanner: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: 'rgba(245, 158, 11, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(245, 158, 11, 0.45)',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  cratesBannerWide: {
+    width: '100%',
+  },
+  cratesBannerIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: 'rgba(245, 158, 11, 0.22)',
+    borderWidth: 1,
+    borderColor: 'rgba(251, 191, 36, 0.5)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cratesBannerTextCol: {
+    flex: 1,
+  },
+  cratesBannerTitle: {
+    color: '#fde68a',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  cratesBannerSub: {
+    color: '#fcd34d',
+    fontSize: 12,
+    fontWeight: '500',
+    opacity: 0.85,
+    marginTop: 1,
   },
   noGradesText: {
     color: '#64748b',

@@ -45,6 +45,16 @@ import {
 } from '@/services/fileCache';
 import { reconcileActivityFeed } from '@/services/activityFeed';
 import {
+  clearOhnePixelGradeState,
+  getActiveUnrevealedGradeIds,
+  getOhnePixelSettings,
+  markGradeRevealed as markGradeRevealedStore,
+  OhnePixelSettings,
+  reconcileOhnePixelGrades,
+  saveOhnePixelSettings,
+  subscribeOhnePixelChange,
+} from '@/services/ohnePixelMod';
+import {
   computeDetailedAttendance,
   computeStats,
   getFirstSchoolYearLessonDate,
@@ -79,6 +89,10 @@ interface LibrusContextType {
   terminarzEvents: TerminarzEvent[];
   hiddenTerminarzStore: HiddenTerminarzStore;
   activityFeed: ActivityFeedItem[];
+  ohnePixelSettings: OhnePixelSettings;
+  unrevealedGradeIds: Set<string>;
+  updateOhnePixelSettings: (next: Partial<OhnePixelSettings>) => OhnePixelSettings;
+  markGradeRevealed: (gradeId: string) => void;
   unreadMessagesCount: number;
   unreadAnnouncementsCount: number;
   hasLowSubjectAttendance: boolean;
@@ -132,6 +146,12 @@ export const LibrusProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     getHiddenTerminarzStore()
   );
   const [activityFeed, setActivityFeed] = useState<ActivityFeedItem[]>([]);
+  const [ohnePixelSettings, setOhnePixelSettings] = useState<OhnePixelSettings>(() =>
+    getOhnePixelSettings()
+  );
+  const [unrevealedGradeIds, setUnrevealedGradeIds] = useState<Set<string>>(() =>
+    getActiveUnrevealedGradeIds()
+  );
   const [authInvalidState, setAuthInvalidState] = useState<AuthInvalidState | null>(() =>
     librusClient.getAuthInvalidState()
   );
@@ -173,6 +193,21 @@ export const LibrusProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     applyInvalidState(librusClient.getAuthInvalidState());
     return librusClient.onAuthInvalidChange(applyInvalidState);
+  }, []);
+
+  useEffect(() => {
+    return subscribeOhnePixelChange(() => {
+      setOhnePixelSettings(getOhnePixelSettings());
+      setUnrevealedGradeIds(getActiveUnrevealedGradeIds());
+    });
+  }, []);
+
+  const updateOhnePixelSettings = useCallback((next: Partial<OhnePixelSettings>) => {
+    return saveOhnePixelSettings(next);
+  }, []);
+
+  const markGradeRevealed = useCallback((gradeId: string) => {
+    markGradeRevealedStore(gradeId);
   }, []);
 
   const openCredentialsModal = useCallback(() => {
@@ -714,7 +749,10 @@ export const LibrusProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setTerminarzEvents(cachedTerm);
       }
       if (cachedStu) setStudent(cachedStu);
-      if (cachedGrd && cachedGrd.length > 0) setGrades(cachedGrd);
+      if (cachedGrd && cachedGrd.length > 0) {
+        reconcileOhnePixelGrades(cachedGrd);
+        setGrades(cachedGrd);
+      }
       const visibleCachedTerm = filterVisibleTerminarzEvents(
         cachedTerm,
         hiddenTerminarzRef.current
@@ -824,7 +862,10 @@ export const LibrusProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       if (stu) setStudent(stu);
-      if (grd && grd.length > 0) setGrades(grd);
+      if (grd && grd.length > 0) {
+        reconcileOhnePixelGrades(grd);
+        setGrades(grd);
+      }
       const hydratedInbox = freshInbox ? applyInboxReadState(freshInbox) : cachedInbox;
       if (freshInbox) {
         setInboxMessages(hydratedInbox);
@@ -971,6 +1012,7 @@ export const LibrusProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return;
     }
     clearDataCachesOnly();
+    clearOhnePixelGradeState();
     await librusClient.clearGradesCache();
     marksRef.current = [];
     realizationsRef.current = [];
@@ -1916,6 +1958,10 @@ export const LibrusProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         terminarzEvents: visibleTerminarzEvents,
         hiddenTerminarzStore,
         activityFeed,
+        ohnePixelSettings,
+        unrevealedGradeIds,
+        updateOhnePixelSettings,
+        markGradeRevealed,
         unreadMessagesCount,
         unreadAnnouncementsCount,
         hasLowSubjectAttendance,

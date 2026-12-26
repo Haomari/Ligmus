@@ -26,6 +26,7 @@ import {
   saveNotifiedSyncState,
 } from './fileCache';
 import { reconcileActivityFeed } from './activityFeed';
+import { getOhnePixelSettings, reconcileOhnePixelGrades } from './ohnePixelMod';
 import { filterVisibleTerminarzEvents } from '@/utils/terminarzMatcher';
 import { librusClient } from './librusClient';
 import { logError, logInfo, logWarn } from './logger';
@@ -36,7 +37,7 @@ const SETTINGS_KEY = 'ligmus_sync_settings';
 const LAST_REGISTERED_INTERVAL_KEY = 'ligmus_sync_registered_interval_v2';
 const LAST_REGISTERED_REVISION_KEY = 'ligmus_sync_registered_revision';
 const GRADES_CACHE_KEY = 'ligmus_grades_cache';
-const CURRENT_REGISTRATION_REVISION = `v4-${Constants.expoConfig?.version ?? '1.1.2'}`;
+const CURRENT_REGISTRATION_REVISION = `v4-${Constants.expoConfig?.version ?? '1.1.3-beta.1'}`;
 
 export const MIN_SYNC_INTERVAL_MINUTES = 15;
 export const MAX_SYNC_INTERVAL_MINUTES = 1440;
@@ -930,6 +931,10 @@ export async function executeSmartSync(options: ExecuteSmartSyncOptions = {}): P
     // 2A. Grades diff
     if (gradesSettled.status === 'fulfilled' && gradesSettled.value.length > 0) {
       const freshSubjects = gradesSettled.value;
+      const ohnePixelSettings = getOhnePixelSettings();
+      const { newlyLockedIds } = reconcileOhnePixelGrades(freshSubjects);
+      const newlyLockedSet = new Set(newlyLockedIds);
+
       if (!syncState.seededGrades && existingGradeIds.size > 0) {
         existingGradeIds.forEach((id) => notifiedGradeSet.add(id));
         syncState.seededGrades = true;
@@ -943,11 +948,14 @@ export async function executeSmartSync(options: ExecuteSmartSyncOptions = {}): P
         }
         syncState.seededGrades = true;
       } else {
-        const newGrades: { subjectName: string; grade: Grade }[] = [];
+        const newGrades: { subjectId: string; subjectName: string; grade: Grade }[] = [];
         for (const sub of freshSubjects) {
           for (const g of sub.grades) {
-            if (!existingGradeIds.has(g.id) && !notifiedGradeSet.has(g.id)) {
-              newGrades.push({ subjectName: sub.subjectName, grade: g });
+            const isBrandNew = !existingGradeIds.has(g.id) && !notifiedGradeSet.has(g.id);
+            const isNewLockedCorrection =
+              ohnePixelSettings.enabled && newlyLockedSet.has(g.id) && Boolean(g.correction);
+            if (isBrandNew || isNewLockedCorrection) {
+              newGrades.push({ subjectId: sub.id, subjectName: sub.subjectName, grade: g });
             }
             notifiedGradeSet.add(g.id);
           }
@@ -956,32 +964,52 @@ export async function executeSmartSync(options: ExecuteSmartSyncOptions = {}): P
         const forceForeground = Boolean(options.isManualTest);
         if (newGrades.length > 0 && categories.grades && shouldNotifyUser && Notifications) {
           if (newGrades.length === 1) {
-            const { subjectName, grade } = newGrades[0];
-            const isText = resolveGradeKind(grade) === 'text';
+            const { subjectId, subjectName, grade } = newGrades[0];
+            const kind = resolveGradeKind(grade);
+            const hideForCase = ohnePixelSettings.enabled && kind === 'numeric';
+            const isText = kind === 'text';
             const displayVal = isText && grade.textValue ? grade.textValue : grade.value;
             const weightPart = hasRealWeight(grade.weight) ? ` (waga ${grade.weight})` : '';
+            const title = hideForCase
+              ? `Nowa ocena: ${subjectName}`
+              : `Nowa ocena: ${subjectName} - ${displayVal}`;
+            const body = hideForCase
+              ? `${grade.category}${weightPart}`
+              : `${grade.category}${weightPart}${grade.comment ? ' • ' + grade.comment : ''}`;
+            const url = hideForCase
+              ? `/grades?subjectId=${encodeURIComponent(subjectId)}&gradeId=${encodeURIComponent(grade.id)}&openCase=1`
+              : '/grades';
+
             await Notifications.scheduleNotificationAsync({
               content: {
-                title: `Nowa ocena: ${subjectName} - ${displayVal}`,
-                body: `${grade.category}${weightPart}${grade.comment ? ' • ' + grade.comment : ''}`,
-                data: { url: '/grades', forceForeground },
+                title,
+                body,
+                data: { url, forceForeground },
                 sound: 'default',
               },
               trigger: Platform.OS === 'android' ? { channelId: 'librus-grades' } : null,
             });
             notificationsSent += 1;
           } else {
-            const summary = newGrades
-              .slice(0, 3)
-              .map((n) => `${n.subjectName}: ${n.grade.value}`)
-              .join(', ');
+            const firstNumeric = ohnePixelSettings.enabled
+              ? newGrades.find((n) => resolveGradeKind(n.grade) === 'numeric')
+              : undefined;
+            const summaryParts = newGrades.slice(0, 3).map((n) => {
+              const hideVal =
+                ohnePixelSettings.enabled && resolveGradeKind(n.grade) === 'numeric';
+              return hideVal ? n.subjectName : `${n.subjectName}: ${n.grade.value}`;
+            });
+            const summary = summaryParts.join(', ');
             const extra = newGrades.length > 3 ? ` i ${newGrades.length - 3} więcej` : '';
+            const url = firstNumeric
+              ? `/grades?subjectId=${encodeURIComponent(firstNumeric.subjectId)}&gradeId=${encodeURIComponent(firstNumeric.grade.id)}&openCase=1`
+              : '/grades';
 
             await Notifications.scheduleNotificationAsync({
               content: {
                 title: `Nowe oceny (${newGrades.length})`,
                 body: `${summary}${extra}`,
-                data: { url: '/grades', forceForeground },
+                data: { url, forceForeground },
                 sound: 'default',
               },
               trigger: Platform.OS === 'android' ? { channelId: 'librus-grades' } : null,

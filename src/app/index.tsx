@@ -154,6 +154,7 @@ export default function HomeScreen() {
     terminarzEvents,
     attendanceStats,
     activityFeed,
+    unrevealedGradeIds,
     isAuthenticated,
     isLoading,
     isRefreshing,
@@ -211,10 +212,13 @@ export default function HomeScreen() {
       }
 
       if (item.targetParams && Object.keys(item.targetParams).length > 0) {
+        const gradeId = item.kind === 'grade' ? item.targetParams.gradeId : undefined;
+        const shouldOpenCase = Boolean(gradeId && unrevealedGradeIds.has(gradeId));
         router.push({
           pathname: item.targetRoute as any,
           params: {
             ...item.targetParams,
+            ...(shouldOpenCase ? { openCase: '1' } : {}),
             jumpTs: String(Date.now()),
           },
         });
@@ -222,7 +226,7 @@ export default function HomeScreen() {
         router.push(item.targetRoute as any);
       }
     },
-    [router]
+    [router, unrevealedGradeIds]
   );
 
   const nextLessonPrimaryEvent = nextLesson?.events?.[0] ?? null;
@@ -600,14 +604,19 @@ export default function HomeScreen() {
                 styles.activityList,
                 isWideScreen && styles.activityListWide,
               ]}>
-              {recentActivity.map((item) => (
-                <ActivityEventCard
-                  key={item.id}
-                  item={item}
-                  wideHalf={isWideScreen}
-                  onPress={handleActivityPress}
-                />
-              ))}
+              {recentActivity.map((item) => {
+                const gradeId = item.kind === 'grade' ? item.targetParams?.gradeId : undefined;
+                const isUnrevealed = Boolean(gradeId && unrevealedGradeIds.has(gradeId));
+                return (
+                  <ActivityEventCard
+                    key={item.id}
+                    item={item}
+                    wideHalf={isWideScreen}
+                    isUnrevealedGrade={isUnrevealed}
+                    onPress={handleActivityPress}
+                  />
+                );
+              })}
             </View>
           )}
         </View>
@@ -616,6 +625,7 @@ export default function HomeScreen() {
       <ActivityFeedModal
         visible={activityModalVisible}
         items={activityFeed}
+        unrevealedGradeIds={unrevealedGradeIds}
         onClose={() => setActivityModalVisible(false)}
         onSelectItem={handleActivityPress}
       />
